@@ -386,31 +386,19 @@ func (kb *KeyBindings) focusRing() []tview.Primitive {
 	}
 }
 
-// inTabArea reports whether focus sits in the bottom tab area rather than on
-// one of the top panels (the ring's last stop is the active tab).
-func (kb *KeyBindings) inTabArea() bool {
-	focused := kb.app.GetFocus()
-	if focused == nil {
-		return false
-	}
-	ring := kb.focusRing()
-	for _, p := range ring[:len(ring)-1] {
-		if p == focused {
-			return false
-		}
-	}
-	return true
-}
+// inTabArea reports whether focus sits in the bottom tab area rather than on one
+// of the top panels. It must not compare primitives: after a mouse click the
+// focus is on the table inside a view, not on the view.
+func (kb *KeyBindings) inTabArea() bool { return kb.layout.TabHasFocus() }
 
 // cycleFocus moves focus by delta (+1 Tab, -1 Shift+Tab) around focusRing. If the
 // current focus isn't in the ring (e.g. an overlay), it lands on the first stop.
 func (kb *KeyBindings) cycleFocus(delta int) {
 	ring := kb.focusRing()
-	focused := kb.app.GetFocus()
 	idx := 0
 	found := false
 	for i, p := range ring {
-		if p == focused {
+		if p.HasFocus() {
 			idx = i
 			found = true
 			break

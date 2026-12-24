@@ -71,3 +71,12 @@ func TestRerunDefaultsStayNarrow(t *testing.T) {
 		}
 	}
 }
+
+func TestRerunViewWarnsThatThePausedDAGHoldsTasksBack(t *testing.T) {
+	for _, paused := range []bool{true, false} {
+		v := NewRerunView(RerunTarget{DAGPaused: paused}, nil, nil)
+		if got := strings.Contains(v.GetText(true), "paused"); got != paused {
+			t.Errorf("paused=%v: warning shown=%v", paused, got)
+		}
+	}
+}

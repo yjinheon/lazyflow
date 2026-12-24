@@ -37,21 +37,19 @@ func (e logException) String() string {
 
 func renderTaskLog(entries []logEntry) models.TaskLog {
 	var text strings.Builder
-	exception, message := "", ""
+	last := ""
 	for _, e := range entries {
 		text.WriteString(formatLogLine(e.Timestamp, e.Logger, e.Level, e.Event))
 		text.WriteString(formatTraceback(e.ErrorDetail))
+		if level := strings.ToLower(e.Level); level != "error" && level != "critical" {
+			continue
+		}
+		// The final error counts, not an exception the task went on from. When it
+		// has an exception, that says more than "Task failed with exception".
+		last = e.Event
 		if len(e.ErrorDetail) > 0 {
-			exception = e.ErrorDetail[0].String()
+			last = e.ErrorDetail[0].String()
 		}
-		if level := strings.ToLower(e.Level); level == "error" || level == "critical" {
-			message = e.Event
-		}
-	}
-	// "Task failed with exception" says less than the exception it reports.
-	last := exception
-	if last == "" {
-		last = message
 	}
 	return models.TaskLog{Text: text.String(), LastError: strings.Join(strings.Fields(last), " ")}
 }

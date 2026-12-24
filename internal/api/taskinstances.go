@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"time"
@@ -79,24 +80,11 @@ type ClearRequest struct {
 	Downstream bool             // add everything downstream of Tasks
 }
 
-// PreviewClear returns the task instances that ClearTasks would reset. It
-// changes nothing.
+// PreviewClear returns the task instances that req covers. It changes nothing.
 func (c *Client) PreviewClear(ctx context.Context, req ClearRequest) ([]models.TaskInstance, error) {
-	return c.clearTasks(ctx, req, true)
-}
-
-// ClearTasks resets task instances so that Airflow runs them again, and reopens
-// their run if it had finished. It returns what was reset. Airflow refuses the
-// whole request if one of them is running.
-func (c *Client) ClearTasks(ctx context.Context, req ClearRequest) ([]models.TaskInstance, error) {
-	return c.clearTasks(ctx, req, false)
-}
-
-func (c *Client) clearTasks(ctx context.Context, req ClearRequest, dryRun bool) ([]models.TaskInstance, error) {
 	body := map[string]any{
-		"dry_run": dryRun, "dag_run_id": req.RunId,
+		"dry_run": true, "dag_run_id": req.RunId,
 		"only_failed": req.OnlyFailed, "include_downstream": req.Downstream,
-		"reset_dag_runs": true, "prevent_running_task": true,
 	}
 	if len(req.Tasks) > 0 {
 		ids := make([]any, len(req.Tasks))
@@ -109,8 +97,32 @@ func (c *Client) clearTasks(ctx context.Context, req ClearRequest, dryRun bool) 
 		}
 		body["task_ids"] = ids
 	}
+	return c.clearTasks(ctx, req.DagId, body)
+}
+
+// ClearTasks resets the given task instances of a run, so that Airflow runs them
+// again, and reopens the run if it had finished. It returns what was reset,
+// which with onlyFailed leaves out those that are no longer failed. Airflow
+// refuses the whole request if one of them is running.
+func (c *Client) ClearTasks(ctx context.Context, dagId, runId string, tis []models.TaskInstance, onlyFailed bool) ([]models.TaskInstance, error) {
+	if len(tis) == 0 {
+		return nil, errors.New("no tasks to clear") // Airflow must never read this as "all"
+	}
+	ids := make([]any, len(tis))
+	for i, ti := range tis {
+		// Always with the index: a bare id would also reset the instances that a
+		// mapped task has gained since.
+		ids[i] = []any{ti.TaskId, ti.MapIndex}
+	}
+	return c.clearTasks(ctx, dagId, map[string]any{
+		"dry_run": false, "dag_run_id": runId, "task_ids": ids, "only_failed": onlyFailed,
+		"reset_dag_runs": true, "prevent_running_task": true,
+	})
+}
+
+func (c *Client) clearTasks(ctx context.Context, dagId string, body map[string]any) ([]models.TaskInstance, error) {
 	var out models.TaskInstanceCollection
-	if err := c.post(ctx, fmt.Sprintf(EndpointClearTasks, url.PathEscape(req.DagId)), body, &out); err != nil {
+	if err := c.post(ctx, fmt.Sprintf(EndpointClearTasks, url.PathEscape(dagId)), body, &out); err != nil {
 		return nil, err
 	}
 	return out.TaskInstances, nil

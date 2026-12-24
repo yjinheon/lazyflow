@@ -63,16 +63,27 @@ func TestClearTasks(t *testing.T) {
 	if err != nil || len(got) != 1 || body["dry_run"] != true {
 		t.Fatalf("preview: got=%v err=%v body=%v", got, err, body)
 	}
-	if _, err := c.ClearTasks(context.Background(), req); err != nil {
+	ids := []any{"a", []any{"m", float64(2)}}
+	if !reflect.DeepEqual(body["task_ids"], ids) || body["only_failed"] != true || body["include_downstream"] != true {
+		t.Errorf("preview body=%v", body)
+	}
+
+	tis := []models.TaskInstance{{TaskId: "a", MapIndex: -1}, {TaskId: "m", MapIndex: 2}}
+	if _, err := c.ClearTasks(context.Background(), "etl", "r1", tis, true); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]any{
-		"dry_run": false, "dag_run_id": "r1", "only_failed": true, "include_downstream": true,
+		"dry_run": false, "dag_run_id": "r1", "only_failed": true,
 		"reset_dag_runs": true, "prevent_running_task": true,
-		"task_ids": []any{"a", []any{"m", float64(2)}},
+		// "a" with its index: alone it would mean every instance of a mapped task.
+		"task_ids": []any{[]any{"a", float64(-1)}, []any{"m", float64(2)}},
 	}
 	if !reflect.DeepEqual(body, want) {
 		t.Errorf("body=%v\nwant %v", body, want)
+	}
+	body = nil
+	if _, err := c.ClearTasks(context.Background(), "etl", "r1", nil, true); err == nil || body != nil {
+		t.Errorf("clearing nothing sent %v", body)
 	}
 
 	req.Tasks = nil // the whole run: the server rejects an empty list

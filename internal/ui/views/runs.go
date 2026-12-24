@@ -2,6 +2,7 @@ package views
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -17,6 +18,8 @@ type RunsView struct {
 	stateFilter string          // "" = all
 	since       time.Time       // window cutoff for success/failed (zero = none)
 	activeRunId string          // committed via Enter; distinct from the cursor row
+	loading     bool            // no answer yet for the DAG on screen
+	failure     string          // why loading failed
 	onSelected  func(runId string)
 }
 
@@ -73,6 +76,12 @@ func (v *RunsView) titleText() string {
 }
 
 func (v *RunsView) emptyHint() string {
+	if v.failure != "" {
+		return "Runs unavailable: " + tview.Escape(v.failure)
+	}
+	if v.loading {
+		return "Loading runs..."
+	}
 	if v.stateFilter != "" {
 		return "No runs in this state."
 	}
@@ -110,13 +119,43 @@ func (v *RunsView) ClearFilter() {
 	v.render()
 }
 
+// SetLoading empties the view for another DAG, so that nothing can act on the
+// previous one's runs, which may share their run ids with the new DAG's.
+func (v *RunsView) SetLoading() {
+	v.allRuns, v.activeRunId, v.loading, v.failure = nil, "", true, ""
+	v.ClearFilter()
+}
+
+// SetLoadError says why there are no runs to show. Runs already shown stay.
+func (v *RunsView) SetLoadError(msg string) {
+	if !v.loading {
+		return
+	}
+	v.failure = msg
+	v.render()
+}
+
 func (v *RunsView) Update(runs []models.DAGRun) {
-	v.allRuns = runs
+	v.allRuns, v.loading, v.failure = runs, false, ""
 	v.applyFilter()
 	v.render()
 }
 
+// applyFilter picks the runs to show and keeps the cursor on its run. If that run
+// is gone, the cursor stays on the same line.
 func (v *RunsView) applyFilter() {
+	selected, had := v.Selected()
+	v.filterRuns()
+	row, col := v.GetSelection()
+	if had {
+		if i := slices.IndexFunc(v.runs, func(r models.DAGRun) bool { return r.RunId == selected.RunId }); i >= 0 {
+			row = i + 1
+		}
+	}
+	v.Select(min(max(row, 1), max(len(v.runs), 1)), col)
+}
+
+func (v *RunsView) filterRuns() {
 	if v.stateFilter == "" {
 		v.runs = v.allRuns
 		return

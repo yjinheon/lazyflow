@@ -1,6 +1,7 @@
 package views
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -37,6 +38,41 @@ func TestRunsViewStateFilter(t *testing.T) {
 	if len(v.runs) != 4 {
 		t.Fatalf("clear filter: displayed = %d, want 4", len(v.runs))
 	}
+}
+
+// Polling adds runs on top while the user is about to press a key on one.
+func TestRunsViewKeepsTheCursorOnItsRun(t *testing.T) {
+	v := NewRunsView()
+	r1, r2, r3 := models.DAGRun{RunId: "r1", State: "failed"}, models.DAGRun{RunId: "r2", State: "failed"}, models.DAGRun{RunId: "r3"}
+	at := func(want string) {
+		t.Helper()
+		if got, ok := v.Selected(); !ok || got.RunId != want {
+			t.Errorf("cursor on %q (%v), want %q", got.RunId, ok, want)
+		}
+	}
+	v.Update([]models.DAGRun{r2, r1})
+	at("r2")
+	v.Update([]models.DAGRun{r3, r2, r1})
+	at("r2")
+	v.SetStateFilter("failed", time.Time{})
+	at("r2")
+	v.ClearFilter()
+	at("r2")
+	v.Update([]models.DAGRun{r1})
+	at("r1")
+
+	v.SetLoading()
+	if got, ok := v.Selected(); ok {
+		t.Errorf("still on %q of the previous DAG", got.RunId)
+	}
+	v.SetLoadError("timeout")
+	if got := v.GetCell(1, 0).Text; !strings.Contains(got, "timeout") {
+		t.Errorf("hint=%q", got)
+	}
+	v.Update([]models.DAGRun{r3, r1})
+	at("r3")
+	v.SetLoadError("timeout")
+	at("r3")
 }
 
 func runIDs(runs []models.DAGRun) []string {

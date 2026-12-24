@@ -41,6 +41,10 @@ INFO - cleaning up
 		t.Errorf("text:\n%s", got.Text)
 	}
 
+	killed := append(entries, logEntry{Level: "critical", Event: "Process terminated by signal"})
+	if got := renderTaskLog(killed); got.LastError != "Process terminated by signal" {
+		t.Errorf("an exception the task survived hides what ended it: %q", got.LastError)
+	}
 	if got := renderTaskLog(entries[:2]); got.LastError != "about to fail" {
 		t.Errorf("without an exception LastError=%q", got.LastError)
 	}

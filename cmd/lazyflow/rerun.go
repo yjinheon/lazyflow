@@ -28,12 +28,13 @@ type taskActions struct {
 }
 
 // underCursor resolves what an action applies to on the active tab.
+// The DAG and run come from the row itself, never from the selection, which may
+// already have moved on.
 func (a *taskActions) underCursor() (target views.RerunTarget, instances []models.TaskInstance, ok bool) {
-	dagId, runId := a.store.SelectedDAG(), a.store.SelectedRun()
 	switch a.store.ActiveTab() {
 	case "runs":
 		run, ok := a.layout.Runs().Selected()
-		return views.RerunTarget{DagId: dagId, RunId: run.RunId, State: run.State}, nil, ok
+		return views.RerunTarget{DagId: run.DagId, RunId: run.RunId, State: run.State}, nil, ok
 	case "monitor":
 		ti, ok := a.layout.Failures().Selected()
 		if !ok || a.layout.MonitorPage() != layout.MonitorFailures {
@@ -59,23 +60,27 @@ func (a *taskActions) underCursor() (target views.RerunTarget, instances []model
 			if !ok {
 				return target, nil, false
 			}
-			runId = run.RunId
-			for _, ti := range a.layout.Tasks().Grid().InstancesOf(runId) {
+			for _, ti := range a.layout.Tasks().Grid().InstancesOf(run.RunId) {
 				if ti.TaskId == taskId {
 					instances = append(instances, ti)
 				}
 			}
-		} else {
+		} else if a.store.SelectedRun() != "" { // else the dashboard is hidden
 			instances = a.layout.Execution().Selected()
 		}
-		target = views.RerunTarget{DagId: dagId, RunId: runId, State: views.AggregateState(instances)}
+		if len(instances) == 0 {
+			return target, nil, false
+		}
+		target = views.RerunTarget{
+			DagId: instances[0].DagId, RunId: instances[0].RunId, State: views.AggregateState(instances),
+		}
 		for _, ti := range instances {
 			ref := models.TaskRef{TaskId: ti.TaskId, MapIndex: -1} // all instances of a mapped task
 			if !slices.Contains(target.Tasks, ref) {
 				target.Tasks = append(target.Tasks, ref)
 			}
 		}
-		return target, instances, len(instances) > 0 && runId != ""
+		return target, instances, true
 	}
 	return target, nil, false
 }
@@ -93,7 +98,7 @@ func (a *taskActions) dag(dagId string) models.DAG {
 func (a *taskActions) Rerun() {
 	target, _, ok := a.underCursor()
 	if !ok {
-		a.layout.StatusBar().SetStatus("[yellow]Put the cursor on a run or a task that ran to rerun it.[-]")
+		a.layout.StatusBar().SetStatus("[yellow]Put the cursor on a run or a task to rerun it.[-]")
 		return
 	}
 	target.DAGPaused = a.dag(target.DagId).IsPaused
@@ -118,13 +123,8 @@ func (a *taskActions) Rerun() {
 	confirm := func(options views.RerunOptions, tis []models.TaskInstance) {
 		a.layout.DismissModal()
 		a.layout.StatusBar().SetStatus("Rerunning...")
-		// Exactly what was on screen, even if the run has changed since.
-		req := api.ClearRequest{DagId: target.DagId, RunId: target.RunId, OnlyFailed: options.OnlyFailed}
-		for _, ti := range tis {
-			req.Tasks = append(req.Tasks, models.TaskRef{TaskId: ti.TaskId, MapIndex: ti.MapIndex})
-		}
 		go func() {
-			cleared, err := a.client.ClearTasks(context.Background(), req)
+			cleared, err := a.client.ClearTasks(context.Background(), target.DagId, target.RunId, tis, options.OnlyFailed)
 			a.post(func() {
 				switch {
 				case err != nil:

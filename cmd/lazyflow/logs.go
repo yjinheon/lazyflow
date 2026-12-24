@@ -26,6 +26,7 @@ type logPane struct {
 	post   func(func())
 	layout *layout.MainLayout
 	poller *app.Poller
+	every  time.Duration // how often to read the log of an unfinished try
 
 	open   bool
 	ti     models.TaskInstance // as it was when opened; see latest
@@ -93,12 +94,12 @@ func (p *logPane) show() {
 	p.seq++
 	seq, opened, pinned := p.seq, p.ti, p.pinned
 	ti := p.latest(opened)
-	p.renderTitle()
 	p.message("Loading logs...")
 	if ti.TryNumber == 0 {
 		p.message("This task has not started yet. Press w on it to see why.")
 	}
-	if ti.TryNumber > 1 && p.tries == nil {
+	if ti.TryNumber > 1 && len(p.tries) < ti.TryNumber {
+		p.tries = nil // the last one it knows was still running
 		go func() {
 			tries, err := p.client.GetTaskTries(context.Background(), ti)
 			if err != nil {
@@ -113,6 +114,8 @@ func (p *logPane) show() {
 			})
 		}()
 	}
+
+	p.renderTitle()
 
 	shown := ""
 	fetch := func(ctx context.Context) {
@@ -157,7 +160,7 @@ func (p *logPane) show() {
 	}
 	go fetch(context.Background())
 	if pinned == 0 && unfinished(ti.State) {
-		p.poller.Restart(logPoll, 5*time.Second, fetch)
+		p.poller.Restart(logPoll, p.every, fetch)
 	} else {
 		p.poller.StopSub(logPoll)
 	}

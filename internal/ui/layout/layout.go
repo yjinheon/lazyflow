@@ -237,6 +237,9 @@ func centerPrimitive(p tview.Primitive, width, height int) tview.Primitive {
 		AddItem(nil, 0, 1, false)
 }
 
+// TabHasFocus reports whether the focus is anywhere inside the bottom tab area.
+func (m *MainLayout) TabHasFocus() bool { return m.tabContent.HasFocus() }
+
 // ActiveTabPrimitive returns the currently visible bottom panel widget.
 func (m *MainLayout) ActiveTabPrimitive() tview.Primitive {
 	name, _ := m.tabContent.GetFrontPage()

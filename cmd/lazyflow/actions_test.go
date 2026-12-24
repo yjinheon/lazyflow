@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -119,7 +120,7 @@ func TestRerunClearsExactlyThePreview(t *testing.T) {
 	if bodies[0]["dry_run"] != true || !reflect.DeepEqual(bodies[0]["task_ids"], []any{[]any{"load", 3.0}}) || bodies[0]["include_downstream"] != true {
 		t.Errorf("preview=%v", bodies[0])
 	}
-	if bodies[1]["dry_run"] != false || !reflect.DeepEqual(bodies[1]["task_ids"], []any{[]any{"load", 3.0}, "report"}) || bodies[1]["include_downstream"] != false {
+	if bodies[1]["dry_run"] != false || !reflect.DeepEqual(bodies[1]["task_ids"], []any{[]any{"load", 3.0}, []any{"report", -1.0}}) || bodies[1]["include_downstream"] != nil {
 		t.Errorf("clear=%v", bodies[1])
 	}
 }
@@ -137,7 +138,7 @@ func TestLogPaneSwitchesTries(t *testing.T) {
 		}
 		_, _ = fmt.Fprintf(w, `{"content":[{"event":"log of try %s index %s"}]}`, try, r.URL.Query().Get("map_index"))
 	})
-	p := &logPane{client: f.client, store: f.store, post: f.post, layout: f.layout, poller: f.poller}
+	p := &logPane{client: f.client, store: f.store, post: f.post, layout: f.layout, poller: f.poller, every: 10 * time.Millisecond}
 	shows := func(text string) func() bool {
 		return func() bool { return strings.Contains(f.layout.Logs().GetText(true), text) }
 	}
@@ -178,7 +179,7 @@ func TestLogPaneFollowsARerun(t *testing.T) {
 	f := newUIFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"content":[{"event":"log of try %s"}]}`, r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
 	})
-	p := &logPane{client: f.client, store: f.store, post: f.post, layout: f.layout, poller: f.poller}
+	p := &logPane{client: f.client, store: f.store, post: f.post, layout: f.layout, poller: f.poller, every: 10 * time.Millisecond}
 	shows := func(text string) func() bool {
 		return func() bool { return strings.Contains(f.layout.Logs().GetText(true), text) }
 	}
@@ -194,4 +195,136 @@ func TestLogPaneFollowsARerun(t *testing.T) {
 	}
 	p.Rerun("etl", "r")
 	f.until("the new try", shows("log of try 2"))
+}
+
+// The pane reads the log again and again until the try ends, and once after.
+func TestLogPanePollsUntilTheTryEnds(t *testing.T) {
+	var reads atomic.Int32
+	f := newUIFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"content":[{"event":"read %d"}]}`, reads.Add(1))
+	})
+	p := &logPane{client: f.client, store: f.store, post: f.post, layout: f.layout, poller: f.poller, every: 10 * time.Millisecond}
+	ti := models.TaskInstance{DagId: "etl", RunId: "r", TaskId: "t", MapIndex: -1, TryNumber: 1, State: "running"}
+	p.Open(ti)
+	f.until("a later read", func() bool { return strings.Contains(f.layout.Logs().GetText(true), "read 3") })
+
+	ti.State = "success"
+	f.store.SetTaskInstances("etl", "r", []models.TaskInstance{ti})
+	idle := func() bool { // no read for a while
+		before := reads.Load()
+		for wait := time.After(400 * time.Millisecond); ; {
+			select {
+			case fn := <-f.posts:
+				fn()
+			case <-wait:
+				return reads.Load() == before
+			}
+		}
+	}
+	if !idle() && !idle() {
+		t.Error("still polling a finished try")
+	}
+}
+
+// A list of tries fetched while one was running goes out of date.
+func TestLogPaneRefreshesTheTries(t *testing.T) {
+	state := "running"
+	f := newUIFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/tries") {
+			if state == "running" {
+				_, _ = w.Write([]byte(`{"task_instances":[{"try_number":1,"state":"failed"},{"try_number":2,"state":"running"}]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"task_instances":[{"try_number":1,"state":"failed"},{"try_number":2,"state":"failed"},{"try_number":3,"state":"running"}]}`))
+			}
+			return
+		}
+		_, _ = w.Write([]byte(`{"content":[{"event":"x"}]}`))
+	})
+	p := &logPane{client: f.client, store: f.store, post: f.post, layout: f.layout, poller: f.poller, every: time.Hour}
+	ti := models.TaskInstance{DagId: "etl", RunId: "r", TaskId: "t", MapIndex: -1, TryNumber: 2, State: "running"}
+	p.Open(ti)
+	f.until("the tries", func() bool { return len(p.tries) == 2 })
+
+	state = "failed"
+	ti.TryNumber = 3
+	f.store.SetTaskInstances("etl", "r", []models.TaskInstance{ti})
+	p.SwitchTry(-1)
+	if title := f.layout.Logs().GetTitle(); strings.Contains(title, "running") {
+		t.Errorf("title=%q", title)
+	}
+	f.until("the new tries", func() bool { return strings.Contains(f.layout.Logs().GetTitle(), "try 2 of 3 failed") })
+}
+
+// Every tab must act on the row under the cursor, whatever is selected elsewhere.
+func TestActionsTargetTheRowUnderTheCursor(t *testing.T) {
+	at := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	run := func(id string, hours int) models.DAGRun {
+		return models.DAGRun{DagId: "etl", RunId: id, State: "failed", StartDate: at.Add(time.Duration(hours) * time.Hour), RunAfter: at.Add(time.Duration(hours) * time.Hour)}
+	}
+	inst := func(runId, taskId string, idx int) models.TaskInstance {
+		return models.TaskInstance{DagId: "etl", RunId: runId, TaskId: taskId, MapIndex: idx, TryNumber: 1, State: "failed", StartDate: &at}
+	}
+	ref := func(taskId string, idx int) []models.TaskRef {
+		return []models.TaskRef{{TaskId: taskId, MapIndex: idx}}
+	}
+	runs := []models.DAGRun{run("r2", 2), run("r1", 1)}
+	instances := []models.TaskInstance{inst("r1", "load", 0), inst("r1", "load", 1), inst("r2", "load", -1)}
+
+	for name, c := range map[string]struct {
+		setup func(f *uiFixture, a *taskActions)
+		want  views.RerunTarget
+	}{
+		"runs, while another DAG is being selected": {func(f *uiFixture, a *taskActions) {
+			f.store.SetActiveTab("runs")
+			f.layout.Runs().Update(runs)
+			f.layout.Runs().Select(2, 0)
+			f.store.SelectDAG("other")
+		}, views.RerunTarget{DagId: "etl", RunId: "r1", State: "failed"}},
+		"grid, on a run that is not selected": {func(f *uiFixture, a *taskActions) {
+			f.store.SetActiveTab("tasks")
+			f.store.SelectRun("r2")
+			f.layout.Tasks().SetGridMode(true)
+			grid := f.layout.Tasks().Grid()
+			grid.Update(views.GridData{DagId: "etl", Runs: runs, Instances: map[string][]models.TaskInstance{
+				"r1": instances[:2], "r2": instances[2:],
+			}})
+			f.app.SetFocus(grid)
+			for _, k := range []tcell.Key{tcell.KeyLeft, tcell.KeyLeft, tcell.KeyRight, tcell.KeyRight} {
+				if r, _, ok := grid.Selected(); ok && r.RunId == "r1" {
+					return
+				}
+				f.press(k, 0)
+			}
+			f.t.Fatal("r1 is not in the grid")
+		}, views.RerunTarget{DagId: "etl", RunId: "r1", State: "failed", Tasks: ref("load", -1)}},
+		"dashboard, a mapped task as a whole": {func(f *uiFixture, a *taskActions) {
+			f.store.SetActiveTab("tasks")
+			f.store.SelectRun("r1")
+			f.layout.Tasks().UpdateRun(views.RunData{Run: runs[1], Instances: instances[:2]})
+			f.layout.Execution().FocusTask("load")
+		}, views.RerunTarget{DagId: "etl", RunId: "r1", State: "failed", Tasks: ref("load", -1)}},
+		"log, only the instance on screen": {func(f *uiFixture, a *taskActions) {
+			f.store.SetActiveTab("logs")
+			a.logs.open, a.logs.ti = true, instances[1]
+		}, views.RerunTarget{DagId: "etl", RunId: "r1", State: "failed", Tasks: ref("load", 1)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newUIFixture(t, func(http.ResponseWriter, *http.Request) {})
+			a := &taskActions{client: f.client, store: f.store, post: f.post, layout: f.layout, logs: &logPane{store: f.store}}
+			f.store.SelectDAG("etl")
+			c.setup(f, a)
+			if got, _, ok := a.underCursor(); !ok || !reflect.DeepEqual(got, c.want) {
+				t.Errorf("got %+v (%v)\nwant %+v", got, ok, c.want)
+			}
+		})
+	}
+
+	// The dashboard of a deselected run is hidden, so its rows must not count.
+	f := newUIFixture(t, func(http.ResponseWriter, *http.Request) {})
+	a := &taskActions{store: f.store, layout: f.layout, logs: &logPane{store: f.store}}
+	f.store.SetActiveTab("tasks")
+	f.layout.Tasks().UpdateRun(views.RunData{Run: runs[1], Instances: instances[:2]})
+	if got, _, ok := a.underCursor(); ok {
+		t.Errorf("acts on the hidden dashboard: %+v", got)
+	}
 }

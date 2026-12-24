@@ -168,6 +168,57 @@ func TestRerunAndWhyOnlyInsideTheTab(t *testing.T) {
 	}
 }
 
+// clicker draws p on a simulated screen and returns a function to click on it.
+func clicker(t *testing.T, kb *KeyBindings, p tview.Primitive) func(x, y int) {
+	t.Helper()
+	scr := tcell.NewSimulationScreen("UTF-8")
+	if err := scr.Init(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(scr.Fini)
+	scr.SetSize(160, 50)
+	p.SetRect(0, 0, 160, 50)
+	p.Draw(scr)
+	return func(x, y int) {
+		for _, action := range []tview.MouseAction{tview.MouseLeftDown, tview.MouseLeftClick} {
+			p.MouseHandler()(action, tcell.NewEventMouse(x, y, tcell.Button1, tcell.ModNone),
+				func(p tview.Primitive) { kb.app.SetFocus(p) })
+		}
+	}
+}
+
+// A click puts the focus on the table inside a view rather than on the view.
+func TestRerunIgnoresAClickedDAGList(t *testing.T) {
+	kb, l, _ := newKB(t)
+	calls := 0
+	kb.SetOnRerun(func() { calls++ })
+	kb.switchToTab("runs")
+	l.DagList().Update([]models.DAG{{DagId: "a"}, {DagId: "b"}})
+	l.Runs().Update([]models.DAGRun{{DagId: "a", RunId: "r1"}})
+	click := clicker(t, kb, l.Root())
+
+	x, y, _, _ := l.DagList().GetInnerRect()
+	click(x+2, y+2)
+	if !l.DagList().HasFocus() {
+		t.Fatal("the click missed the DAG list")
+	}
+	kb.handle(key(tcell.KeyRune, 'x', tcell.ModNone))
+	if calls != 0 {
+		t.Error("'x' on a clicked DAG list acted on the bottom tab")
+	}
+	kb.handle(key(tcell.KeyTab, 0, tcell.ModNone))
+	if l.DagList().HasFocus() {
+		t.Error("Tab did not leave the clicked DAG list")
+	}
+
+	x, y, _, _ = l.Runs().GetInnerRect()
+	click(x+2, y+1)
+	kb.handle(key(tcell.KeyRune, 'x', tcell.ModNone))
+	if calls != 1 {
+		t.Error("'x' on the clicked runs table did nothing")
+	}
+}
+
 func TestBracketsSwitchLogTries(t *testing.T) {
 	kb, _, _ := newKB(t)
 	got := 0

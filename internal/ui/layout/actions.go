@@ -154,10 +154,7 @@ func (m *MainLayout) ShowConfirmModal(title, message string, onConfirm func()) {
 		return event
 	})
 
-	overlay := tview.NewPages().
-		AddPage("main", m.root, true, true).
-		AddPage("modal", modal, true, true)
-	m.openModal(overlay, modal)
+	m.openModal(modal, modal)
 }
 
 func (m *MainLayout) ShowNotification(message string) {
@@ -168,21 +165,27 @@ func (m *MainLayout) ShowNotification(message string) {
 			m.dismissModal()
 		})
 
-	overlay := tview.NewPages().
-		AddPage("main", m.root, true, true).
-		AddPage("modal", modal, true, true)
-	m.openModal(overlay, modal)
+	m.openModal(modal, modal)
 }
 
 func (m *MainLayout) showModal(content tview.Primitive, width, height int) {
-	centered := centerPrimitive(content, width, height)
-	overlay := tview.NewPages().
-		AddPage("main", m.root, true, true).
-		AddPage("modal", centered, true, true)
-	m.openModal(overlay, content)
+	m.openModal(centerPrimitive(content, width, height), content)
 }
 
-func (m *MainLayout) openModal(overlay, focus tview.Primitive) {
+// backdrop shows the main layout behind a dialog, out of reach of the mouse.
+type backdrop struct{ tview.Primitive }
+
+func (backdrop) MouseHandler() func(tview.MouseAction, *tcell.EventMouse, func(tview.Primitive)) (bool, tview.Primitive) {
+	return func(tview.MouseAction, *tcell.EventMouse, func(tview.Primitive)) (bool, tview.Primitive) {
+		return false, nil
+	}
+}
+
+// openModal lays a dialog over the main layout and focuses the given part of it.
+func (m *MainLayout) openModal(dialog, focus tview.Primitive) {
+	overlay := tview.NewPages().
+		AddPage("main", backdrop{m.root}, true, true).
+		AddPage("modal", dialog, true, true)
 	if !m.modalOpen { // else keep the panel behind the first one
 		m.modalReturn = m.app.GetFocus()
 	}

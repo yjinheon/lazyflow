@@ -138,6 +138,11 @@ func main() {
 		runs, err := client.GetDAGRuns(ctx, dagId, &api.ListOptions{Limit: 50, OrderBy: "-start_date"})
 		if err != nil {
 			log.Printf("[ERROR] GetDAGRuns: %v", err)
+			dispatcher.Post(func() {
+				if store.SelectedDAG() == dagId && ctx.Err() == nil {
+					mainLayout.Runs().SetLoadError(err.Error())
+				}
+			})
 			return
 		}
 		bfCache.PutDAGRuns(dagId, runs.DAGRuns)
@@ -296,7 +301,7 @@ func main() {
 		return nil
 	}
 
-	logs := &logPane{client: client, store: store, post: dispatcher.Post, layout: mainLayout, poller: poller}
+	logs := &logPane{client: client, store: store, post: dispatcher.Post, layout: mainLayout, poller: poller, every: 5 * time.Second}
 
 	// ----- Failures (monitor tab): failed tasks of every DAG -----
 	var explainJob app.KeyedJob
@@ -475,9 +480,12 @@ func main() {
 	})
 
 	// DAG runs updated → refresh runs view
-	store.Subscribe(state.EventDAGRunsUpdated, func(_ any) {
+	store.Subscribe(state.EventDAGRunsUpdated, func(updated any) {
 		dispatcher.Post(func() {
 			dagId := store.SelectedDAG()
+			if updated != dagId {
+				return // a late answer for the DAG selected before
+			}
 			runs := store.GetDAGRuns(dagId)
 			mainLayout.Runs().Update(runs)
 			spark := views.RunSparkline(runs, 10)
@@ -589,7 +597,10 @@ func main() {
 		poller.StopSub("tasks")
 		store.SetCriticalPath(nil)
 		store.SetTaskAverages(nil)
-		mainLayout.Runs().ClearFilter() // new DAG → drop any stale run-state filter
+		mainLayout.Runs().SetLoading()
+		if runs := store.GetDAGRuns(dagId); len(runs) > 0 {
+			mainLayout.Runs().Update(runs) // from an earlier visit
+		}
 		mainLayout.Tasks().UpdateDefinitions(dagId, nil)
 		mainLayout.Tasks().Grid().SetMessage("Loading recent runs...")
 		mainLayout.ShowMonitor(layout.MonitorDAG)
