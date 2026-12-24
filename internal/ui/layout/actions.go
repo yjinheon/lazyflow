@@ -7,6 +7,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 	"github.com/yjinheon/lazyflow/internal/ui/theme"
+	"github.com/yjinheon/lazyflow/internal/ui/views"
 )
 
 type TriggerParams struct {
@@ -156,9 +157,7 @@ func (m *MainLayout) ShowConfirmModal(title, message string, onConfirm func()) {
 	overlay := tview.NewPages().
 		AddPage("main", m.root, true, true).
 		AddPage("modal", modal, true, true)
-	m.modalOpen = true
-	m.app.SetRoot(overlay, true)
-	m.app.SetFocus(modal)
+	m.openModal(overlay, modal)
 }
 
 func (m *MainLayout) ShowNotification(message string) {
@@ -172,9 +171,7 @@ func (m *MainLayout) ShowNotification(message string) {
 	overlay := tview.NewPages().
 		AddPage("main", m.root, true, true).
 		AddPage("modal", modal, true, true)
-	m.modalOpen = true
-	m.app.SetRoot(overlay, true)
-	m.app.SetFocus(modal)
+	m.openModal(overlay, modal)
 }
 
 func (m *MainLayout) showModal(content tview.Primitive, width, height int) {
@@ -182,15 +179,40 @@ func (m *MainLayout) showModal(content tview.Primitive, width, height int) {
 	overlay := tview.NewPages().
 		AddPage("main", m.root, true, true).
 		AddPage("modal", centered, true, true)
+	m.openModal(overlay, content)
+}
+
+func (m *MainLayout) openModal(overlay, focus tview.Primitive) {
+	if !m.modalOpen { // else keep the panel behind the first one
+		m.modalReturn = m.app.GetFocus()
+	}
 	m.modalOpen = true
 	m.app.SetRoot(overlay, true)
-	m.app.SetFocus(content)
+	m.app.SetFocus(focus)
 }
 
 func (m *MainLayout) dismissModal() {
 	m.modalOpen = false
 	m.app.SetRoot(m.root, true)
-	m.app.SetFocus(m.dagList)
+	if m.modalReturn == nil {
+		m.modalReturn = m.dagList
+	}
+	m.app.SetFocus(m.modalReturn)
+	m.modalReturn = nil
+}
+
+// ShowRerun opens the rerun dialog.
+func (m *MainLayout) ShowRerun(view *views.RerunView) { m.showModal(view, 84, 24) }
+
+// ShowText opens a dialog with plain text and returns a function to replace the
+// text later. Enter and Esc close it.
+func (m *MainLayout) ShowText(title, text string) (update func(string)) {
+	view := tview.NewTextView().SetText(text)
+	view.SetBorder(true).SetTitle(title).SetBorderColor(theme.ActiveTheme().BorderFocused)
+	view.SetBorderPadding(1, 1, 2, 2)
+	view.SetDoneFunc(func(tcell.Key) { m.dismissModal() })
+	m.showModal(view, 90, 14)
+	return func(text string) { view.SetText(text) }
 }
 
 func (m *MainLayout) IsModalVisible() bool { return m.modalOpen }

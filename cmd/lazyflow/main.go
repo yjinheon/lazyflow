@@ -296,6 +296,63 @@ func main() {
 		return nil
 	}
 
+	logs := &logPane{client: client, store: store, post: dispatcher.Post, layout: mainLayout, poller: poller}
+
+	// ----- Failures (monitor tab): failed tasks of every DAG -----
+	var explainJob app.KeyedJob
+
+	// explainFailures reads the logs of the failures on screen one by one, so it
+	// takes at most every other slot of the request limiter.
+	explainFailures := func() {
+		pending := mainLayout.Failures().Unexplained()
+		if len(pending) == 0 {
+			return
+		}
+		explainJob.Go("failures", func(ctx context.Context) {
+			for _, ti := range pending {
+				taskLog, err := client.GetTaskLogs(ctx, ti.DagId, ti.RunId, ti.TaskId, ti.MapIndex, ti.TryNumber)
+				if ctx.Err() != nil {
+					return
+				}
+				text := taskLog.LastError
+				if err != nil {
+					text = "log unavailable: " + err.Error()
+				}
+				dispatcher.Post(func() { mainLayout.Failures().SetError(views.KeyOfTry(ti), text) })
+			}
+		})
+	}
+	// syncFailures loads the failures and keeps polling them while they are on
+	// screen. UI goroutine only.
+	syncFailures := func() {
+		if store.ActiveTab() != "monitor" || mainLayout.MonitorPage() != layout.MonitorFailures {
+			poller.StopSub("failures")
+			explainJob.Stop()
+			return
+		}
+		window := mainLayout.Failures().Window()
+		fetch := func(ctx context.Context) {
+			col, err := client.ListFailedTaskInstances(ctx, time.Now().Add(-window))
+			if ctx.Err() != nil {
+				return
+			}
+			dispatcher.Post(func() {
+				if err != nil {
+					log.Printf("[ERROR] ListFailedTaskInstances: %v", err)
+					mainLayout.Failures().SetLoadError(err.Error())
+					return
+				}
+				mainLayout.Failures().Update(window, col.TaskInstances, col.TotalEntries)
+				if mainLayout.MonitorPage() == layout.MonitorFailures && store.ActiveTab() == "monitor" {
+					explainFailures()
+				}
+			})
+		}
+		go fetch(context.Background())
+		poller.Restart("failures", 10*time.Second, fetch)
+	}
+	store.Subscribe(state.EventTabChanged, func(_ any) { dispatcher.Post(syncFailures) })
+
 	// ----- Grid (tasks tab): task states over the DAG's recent runs -----
 	runHistory := app.NewRunHistory(client.ListRunTaskInstances)
 	var gridJob app.KeyedJob
@@ -466,14 +523,21 @@ func main() {
 		mainLayout.DagList().Choose(dagId) // also turns the monitor to that DAG
 		tviewApp.SetFocus(mainLayout.ActiveTabPrimitive())
 	})
-	mainLayout.Gantt().SetOnSelected(func(dagId string) {
-		mainLayout.HideGantt()
+	// openDAG selects a DAG on behalf of another screen.
+	openDAG := func(dagId string) bool {
 		// Runs outlive their DAG: a removed DAG has history but nothing to open.
 		if !slices.ContainsFunc(store.GetDAGs(), func(d models.DAG) bool { return d.DagId == dagId }) {
 			mainLayout.StatusBar().SetError(dagId + " is no longer in the DAG list")
-			return
+			return false
 		}
 		mainLayout.DagList().Choose(dagId)
+		return true
+	}
+	mainLayout.Gantt().SetOnSelected(func(dagId string) {
+		mainLayout.HideGantt()
+		if !openDAG(dagId) {
+			return
+		}
 		mainLayout.SwitchTab("runs")
 		store.SetActiveTab("runs")
 		tviewApp.SetFocus(mainLayout.ActiveTabPrimitive())
@@ -523,14 +587,14 @@ func main() {
 		defer debugutil.Tag("FZ-evt", "DagList.OnSelected END dagId=%s", dagId)
 		store.SelectDAG(dagId)
 		poller.StopSub("tasks")
-		poller.StopSub("exec-logs")
 		store.SetCriticalPath(nil)
 		store.SetTaskAverages(nil)
 		mainLayout.Runs().ClearFilter() // new DAG → drop any stale run-state filter
 		mainLayout.Tasks().UpdateDefinitions(dagId, nil)
 		mainLayout.Tasks().Grid().SetMessage("Loading recent runs...")
-		mainLayout.ShowFleet(false)
-		mainLayout.Logs().SetMessage("Select a DAG run and task to view logs")
+		mainLayout.ShowMonitor(layout.MonitorDAG)
+		syncFailures()
+		logs.Close("Select a DAG run and task to view logs")
 		mainLayout.Code().SetMessage("Loading DAG source...")
 
 		for _, d := range store.GetDAGs() {
@@ -574,10 +638,9 @@ func main() {
 		defer debugutil.Tag("FZ-evt", "Runs.OnSelected END runId=%s", runId)
 		store.SelectRun(runId)
 		dagId := store.SelectedDAG()
-		poller.StopSub("exec-logs")
 
 		mainLayout.Tasks().SetGridMode(false)
-		mainLayout.Execution().SetLogMessage("Select a task to view logs")
+		logs.Close("Select a task to view logs")
 		renderRun()
 
 		// SwitchTab/SetFocus run synchronously on the tview main goroutine because SetSelectedFunc fires from there — do NOT wrap in dispatcher.Post.
@@ -620,37 +683,11 @@ func main() {
 			return
 		}
 
-		fetchLogs := func(ctx context.Context) {
-			ti, ok := models.PickInstance(store.GetTaskInstances(dagId, runId), taskId)
-			if !ok {
-				ti.MapIndex = -1
-			}
-			logs, err := client.GetTaskLogs(ctx, dagId, runId, taskId, ti.MapIndex, ti.TryNumber)
-			if err != nil {
-				log.Printf("[ERROR] GetTaskLogs: %v", err)
-				dispatcher.Post(func() {
-					mainLayout.Logs().SetError(err.Error())
-					mainLayout.Execution().SetLogError(err.Error())
-				})
-				return
-			}
-			log.Printf("[DATA] TaskLogs fetched: %d chars", len(logs))
-			// Highlight off the tview goroutine; it is CPU-bound.
-			markup := views.HighlightLogs(logs)
-			dispatcher.Post(func() {
-				mainLayout.Logs().SetHighlighted(markup)
-				mainLayout.Execution().SetHighlightedLogs(markup)
-			})
+		ti, ok := models.PickInstance(store.GetTaskInstances(dagId, runId), taskId)
+		if !ok {
+			ti = models.TaskInstance{DagId: dagId, RunId: runId, TaskId: taskId, MapIndex: -1}
 		}
-		mainLayout.Logs().SetMessage("Loading logs...")
-		mainLayout.Execution().SetLogMessage("Loading logs...")
-		go fetchLogs(context.Background())
-
-		if ti, _ := models.PickInstance(store.GetTaskInstances(dagId, runId), taskId); ti.State == "running" {
-			poller.Restart("exec-logs", 5*time.Second, fetchLogs)
-		} else {
-			poller.StopSub("exec-logs")
-		}
+		logs.Open(ti)
 	}
 	mainLayout.Tasks().SetOnSelected(openTask)
 	mainLayout.Tasks().Grid().SetOnSelected(func(runId, taskId string) {
@@ -672,6 +709,33 @@ func main() {
 			mainLayout.Execution().SetLogMessage("Loading logs...")
 		}
 	})
+
+	mainLayout.Failures().SetOnSelected(func(ti models.TaskInstance) {
+		if !openDAG(ti.DagId) {
+			return
+		}
+		mainLayout.ShowMonitor(layout.MonitorFailures) // the way back to the next failure
+		openRun(ti.RunId, func() {
+			if store.SelectedDAG() == ti.DagId && store.SelectedRun() == ti.RunId && store.SelectedTask() == "" {
+				mainLayout.Execution().FocusTask(ti.TaskId)
+				store.SelectTask(ti.TaskId)
+				logs.Open(ti) // this very instance, not the task's first failed one
+			}
+		})
+		mainLayout.Execution().SetLogMessage("Loading logs...")
+	})
+	actions := &taskActions{
+		client: client, store: store, post: dispatcher.Post, layout: mainLayout, logs: logs,
+		refresh: func(dagId, runId string) {
+			ctx := context.Background()
+			go fetchRuns(ctx, dagId)
+			fetchTaskInstances(ctx, dagId, runId)
+			dispatcher.Post(func() {
+				logs.Rerun(dagId, runId)
+				syncFailures()
+			})
+		},
+	}
 
 	// Backfills view selection callback
 	mainLayout.Backfills().SetOnSelected(func(id int) {
@@ -814,22 +878,36 @@ func main() {
 	})
 
 	kb.SetOnMonitorWindow(func(delta int) {
-		if mainLayout.IsFleetVisible() {
+		switch mainLayout.MonitorPage() {
+		case layout.MonitorFleet:
 			mainLayout.Fleet().CycleWindow(delta)
+			return
+		case layout.MonitorFailures:
+			mainLayout.Failures().CycleWindow(delta)
+			syncFailures()
 			return
 		}
 		mainLayout.Monitor().CycleWindow(delta)
 		refreshMonitor()
 	})
 	kb.SetOnMonitorRefresh(func() {
-		if mainLayout.IsFleetVisible() {
+		switch mainLayout.MonitorPage() {
+		case layout.MonitorFleet:
 			runWindow.Reset()
 			go fetchRollup(context.Background())
+			return
+		case layout.MonitorFailures:
+			mainLayout.Failures().ForgetErrors()
+			syncFailures()
 			return
 		}
 		refreshMonitor()
 	})
 	kb.SetOnGridOpened(refreshGrid)
+	kb.SetOnMonitorPage(syncFailures)
+	kb.SetOnLogTry(logs.SwitchTry)
+	kb.SetOnRerun(actions.Rerun)
+	kb.SetOnWhy(actions.Why)
 
 	kb.SetOnRefresh(func() {
 		runWindow.Reset()
@@ -1022,8 +1100,10 @@ func inDateRange(r models.DAGRun, bf *models.Backfill) bool {
 func selectedRun(store *state.Store) models.DAGRun {
 	dagId := store.SelectedDAG()
 	runId := store.SelectedRun()
-	for _, r := range store.GetDAGRuns(dagId) {
-		if r.RunId == runId {
+	// A run opened from another screen may be older than the DAG's own list.
+	recent, _ := store.GetRecentRuns()
+	for _, r := range slices.Concat(store.GetDAGRuns(dagId), recent) {
+		if r.DagId == dagId && r.RunId == runId {
 			return r
 		}
 	}

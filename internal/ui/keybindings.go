@@ -53,6 +53,10 @@ type KeyBindings struct {
 	onMonitorWindow   func(delta int)
 	onMonitorRefresh  func()
 	onGridOpened      func()
+	onMonitorPage     func()
+	onRerun           func()
+	onWhy             func()
+	onLogTry          func(delta int)
 }
 
 func NewKeyBindings(app *tview.Application, l *layout.MainLayout, s *state.Store) *KeyBindings {
@@ -69,6 +73,10 @@ func (kb *KeyBindings) SetOnBackfillUnpause(fn func(int)) { kb.onBackfillUnpause
 func (kb *KeyBindings) SetOnMonitorWindow(fn func(int))   { kb.onMonitorWindow = fn }
 func (kb *KeyBindings) SetOnMonitorRefresh(fn func())     { kb.onMonitorRefresh = fn }
 func (kb *KeyBindings) SetOnGridOpened(fn func())         { kb.onGridOpened = fn }
+func (kb *KeyBindings) SetOnMonitorPage(fn func())        { kb.onMonitorPage = fn }
+func (kb *KeyBindings) SetOnRerun(fn func())              { kb.onRerun = fn }
+func (kb *KeyBindings) SetOnWhy(fn func())                { kb.onWhy = fn }
+func (kb *KeyBindings) SetOnLogTry(fn func(int))          { kb.onLogTry = fn }
 
 // Install registers the global input capture on the tview application.
 func (kb *KeyBindings) Install() {
@@ -209,8 +217,11 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 		case "tasks":
 			kb.showGrid(!kb.layout.Tasks().IsGridMode())
 		case "monitor":
-			kb.layout.ShowFleet(!kb.layout.IsFleetVisible())
+			kb.layout.CycleMonitor()
 			kb.app.SetFocus(kb.layout.ActiveTabPrimitive())
+			if kb.onMonitorPage != nil {
+				kb.onMonitorPage()
+			}
 		default:
 			return event
 		}
@@ -284,16 +295,31 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 		}
 		return nil
 
-	// Monitor tab window / refresh (only while the monitor tab is active)
-	case '[':
-		if kb.store.ActiveTab() == "monitor" && kb.onMonitorWindow != nil {
-			kb.onMonitorWindow(-1)
+	// Rerun and explain act on what the cursor is on, so only while the focus is
+	// there.
+	case 'x':
+		if !kb.inTabArea() {
+			return event
+		}
+		if kb.onRerun != nil {
+			kb.onRerun()
 		}
 		return nil
-	case ']':
-		if kb.store.ActiveTab() == "monitor" && kb.onMonitorWindow != nil {
-			kb.onMonitorWindow(1)
+	case 'w':
+		if !kb.inTabArea() {
+			return event
 		}
+		if kb.onWhy != nil {
+			kb.onWhy()
+		}
+		return nil
+
+	// Monitor tab window / refresh; on the log panels, older or newer try
+	case '[':
+		kb.step(-1)
+		return nil
+	case ']':
+		kb.step(1)
 		return nil
 	case 'r':
 		if kb.store.ActiveTab() == "monitor" && kb.onMonitorRefresh != nil {
@@ -408,7 +434,20 @@ var cycleTabNames = func() []string {
 	return out
 }()
 
-// switchToTab activates a bottom tab and moves focus into it.
+// step handles '[' and ']', which walk through whatever the active tab orders.
+func (kb *KeyBindings) step(delta int) {
+	switch kb.store.ActiveTab() {
+	case "monitor":
+		if kb.onMonitorWindow != nil {
+			kb.onMonitorWindow(delta)
+		}
+	case "tasks", "logs":
+		if kb.onLogTry != nil {
+			kb.onLogTry(delta)
+		}
+	}
+}
+
 func (kb *KeyBindings) showGrid(on bool) {
 	kb.layout.Tasks().SetGridMode(on)
 	kb.app.SetFocus(kb.layout.ActiveTabPrimitive())
@@ -417,6 +456,7 @@ func (kb *KeyBindings) showGrid(on bool) {
 	}
 }
 
+// switchToTab activates a bottom tab and moves focus into it.
 func (kb *KeyBindings) switchToTab(name string) {
 	kb.layout.SwitchTab(name)
 	kb.store.SetActiveTab(name)

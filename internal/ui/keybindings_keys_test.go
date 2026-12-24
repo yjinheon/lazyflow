@@ -121,20 +121,66 @@ func TestGSwitchesGridAndFleet(t *testing.T) {
 		t.Fatalf("Esc from the grid: grid=%v tab=%q", l.Tasks().IsGridMode(), s.ActiveTab())
 	}
 
+	shown := 0
+	kb.SetOnMonitorPage(func() { shown++ })
 	kb.switchToTab("monitor")
-	if !l.IsFleetVisible() {
+	if l.MonitorPage() != layout.MonitorFleet {
 		t.Fatal("the monitor should open on the fleet")
 	}
-	if g() != nil || l.IsFleetVisible() {
-		t.Fatal("'g' on monitor did not leave the fleet")
+	for _, want := range []layout.MonitorPage{layout.MonitorFailures, layout.MonitorDAG, layout.MonitorFleet} {
+		if g() != nil || l.MonitorPage() != want {
+			t.Fatalf("'g' on monitor went to %q, want %q", l.MonitorPage(), want)
+		}
+		if !kb.inTabArea() {
+			t.Fatalf("switching to %q lost the focus", want)
+		}
 	}
-	if !kb.inTabArea() {
-		t.Fatal("switching the monitor page lost the focus")
+	if shown != 3 {
+		t.Errorf("page changes reported %d times, want 3", shown)
 	}
 
 	kb.app.SetFocus(l.DagList())
-	if g() == nil || l.IsFleetVisible() {
+	if g() == nil || l.MonitorPage() != layout.MonitorFleet {
 		t.Fatal("'g' on the DAG list was swallowed; jump-to-top is lost")
+	}
+}
+
+// Rerun acts on the cursor, so it must not fire while the user is elsewhere.
+func TestRerunAndWhyOnlyInsideTheTab(t *testing.T) {
+	kb, l, _ := newKB(t)
+	calls := ""
+	kb.SetOnRerun(func() { calls += "x" })
+	kb.SetOnWhy(func() { calls += "w" })
+	press := func() {
+		kb.handle(key(tcell.KeyRune, 'x', tcell.ModNone))
+		kb.handle(key(tcell.KeyRune, 'w', tcell.ModNone))
+	}
+	kb.switchToTab("tasks")
+	kb.app.SetFocus(l.DagList())
+	press()
+	if calls != "" {
+		t.Fatalf("fired from the DAG list: %q", calls)
+	}
+	kb.app.SetFocus(l.ActiveTabPrimitive())
+	press()
+	if calls != "xw" {
+		t.Fatalf("calls=%q, want xw", calls)
+	}
+}
+
+func TestBracketsSwitchLogTries(t *testing.T) {
+	kb, _, _ := newKB(t)
+	got := 0
+	kb.SetOnLogTry(func(delta int) { got += delta })
+	kb.switchToTab("logs")
+	kb.handle(key(tcell.KeyRune, '[', tcell.ModNone))
+	if got != -1 {
+		t.Errorf("'[' on logs moved by %d, want -1", got)
+	}
+	kb.switchToTab("code")
+	kb.handle(key(tcell.KeyRune, '[', tcell.ModNone))
+	if got != -1 {
+		t.Error("'[' on code switched the log")
 	}
 }
 
@@ -212,6 +258,7 @@ func TestEmptyTableNavigationDoesNotHang(t *testing.T) {
 		l.Gantt(),
 		l.Backfills().List(),
 		l.Fleet(),
+		l.Failures(),
 		l.Tasks().Grid(),
 		l.KpiBar().FocusPrimitive(),
 	}

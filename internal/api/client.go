@@ -18,21 +18,20 @@ import (
 
 // Airflow 3 API v2 endpoints
 const (
-	EndpointDAGs              = "/api/v2/dags"
-	EndpointDAGRuns           = "/api/v2/dags/%s/dagRuns"
-	EndpointAllDAGRuns        = "/api/v2/dags/~/dagRuns"
-	EndpointTaskInstances     = "/api/v2/dags/%s/dagRuns/%s/taskInstances"
-	EndpointTaskInstanceBatch = "/api/v2/dags/~/dagRuns/~/taskInstances/list"
-	EndpointTasks             = "/api/v2/dags/%s/tasks"
-	EndpointTaskLogs          = "/api/v2/dags/%s/dagRuns/%s/taskInstances/%s/logs/%d"
-	EndpointHealth            = "/api/v2/monitor/health"
-	EndpointDAGSource         = "/api/v2/dagSources/%s"
-	EndpointConfig            = "/api/v2/config"
-	EndpointConnections       = "/api/v2/connections"
-	EndpointVariables         = "/api/v2/variables"
-	EndpointAuthToken         = "/auth/token"
-	EndpointBackfills         = "/api/v2/backfills"
-	EndpointPools             = "/api/v2/pools"
+	EndpointDAGs          = "/api/v2/dags"
+	EndpointDAGRuns       = "/api/v2/dags/%s/dagRuns"
+	EndpointAllDAGRuns    = "/api/v2/dags/~/dagRuns"
+	EndpointTaskInstances = "/api/v2/dags/%s/dagRuns/%s/taskInstances"
+	EndpointTasks         = "/api/v2/dags/%s/tasks"
+	EndpointTaskLogs      = "/api/v2/dags/%s/dagRuns/%s/taskInstances/%s/logs/%d"
+	EndpointHealth        = "/api/v2/monitor/health"
+	EndpointDAGSource     = "/api/v2/dagSources/%s"
+	EndpointConfig        = "/api/v2/config"
+	EndpointConnections   = "/api/v2/connections"
+	EndpointVariables     = "/api/v2/variables"
+	EndpointAuthToken     = "/auth/token"
+	EndpointBackfills     = "/api/v2/backfills"
+	EndpointPools         = "/api/v2/pools"
 )
 
 type Client struct {
@@ -264,33 +263,18 @@ func (c *Client) GetTaskInstances(ctx context.Context, dagId, runId string, opts
 	return &out, nil
 }
 
-// ListRunTaskInstances reads one page of the task instances of several runs of a
-// DAG, newest first.
-func (c *Client) ListRunTaskInstances(ctx context.Context, dagId string, runIds []string, offset int) (*models.TaskInstanceCollection, error) {
-	body := map[string]any{
-		"dag_ids": []string{dagId}, "dag_run_ids": runIds,
-		"page_offset": offset, "page_limit": PageSize,
-		"order_by": "-id", // time-ordered UUIDs
-	}
-	var out models.TaskInstanceCollection
-	if err := c.post(ctx, EndpointTaskInstanceBatch, body, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
 // ---------- Task Logs ----------
 
 // GetTaskLogs fetches one try's log. mapIndex is -1 for unmapped tasks, and
 // tryNumber defaults to 1 if <= 0.
-func (c *Client) GetTaskLogs(ctx context.Context, dagId, runId, taskId string, mapIndex, tryNumber int) (string, error) {
+func (c *Client) GetTaskLogs(ctx context.Context, dagId, runId, taskId string, mapIndex, tryNumber int) (models.TaskLog, error) {
 	debugutil.Tag("FZ-api", "GET TaskLogs waitRateLimiter")
 	tWait := time.Now()
 	<-c.rateLimiter
 	debugutil.Tag("FZ-api", "GET TaskLogs rateLimiterAcquired waited=%v", time.Since(tWait))
 
 	if err := c.ensureToken(); err != nil {
-		return "", err
+		return models.TaskLog{}, err
 	}
 
 	if tryNumber <= 0 {
@@ -302,7 +286,7 @@ func (c *Client) GetTaskLogs(ctx context.Context, dagId, runId, taskId string, m
 
 	req, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("create request: %w", err)
+		return models.TaskLog{}, fmt.Errorf("create request: %w", err)
 	}
 	c.setAuth(req)
 	req.Header.Set("Accept", "application/json")
@@ -312,34 +296,25 @@ func (c *Client) GetTaskLogs(ctx context.Context, dagId, runId, taskId string, m
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		debugutil.Tag("FZ-api", "GET %s END elapsed=%v err=%v", endpoint, time.Since(tStart), err)
-		return "", fmt.Errorf("execute request: %w", err)
+		return models.TaskLog{}, fmt.Errorf("execute request: %w", err)
 	}
 	defer resp.Body.Close()
 	debugutil.Tag("FZ-api", "GET %s END elapsed=%v status=%d", endpoint, time.Since(tStart), resp.StatusCode)
 
 	if resp.StatusCode != http.StatusOK {
-		return "", c.readError(resp)
+		return models.TaskLog{}, c.readError(resp)
 	}
 
 	// Airflow 3 returns JSON:
 	// {"content":[{"event":"...","timestamp":"...","level":"info","logger":"task"}, ...]}
 	var logResp struct {
-		Content []struct {
-			Event     string `json:"event"`
-			Timestamp string `json:"timestamp"`
-			Level     string `json:"level"`
-			Logger    string `json:"logger"`
-		} `json:"content"`
+		Content []logEntry `json:"content"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&logResp); err != nil {
-		return "", fmt.Errorf("decode log response: %w", err)
+		return models.TaskLog{}, fmt.Errorf("decode log response: %w", err)
 	}
 
-	var result strings.Builder
-	for _, entry := range logResp.Content {
-		result.WriteString(formatLogLine(entry.Timestamp, entry.Logger, entry.Level, entry.Event))
-	}
-	return result.String(), nil
+	return renderTaskLog(logResp.Content), nil
 }
 
 // formatLogLine renders one structured log entry as the classic Airflow line

@@ -79,6 +79,15 @@ func (v *RunsView) emptyHint() string {
 	return "No runs for this DAG — press t to trigger one, or b to backfill."
 }
 
+// Selected returns the run under the cursor.
+func (v *RunsView) Selected() (run models.DAGRun, ok bool) {
+	row, _ := v.GetSelection()
+	if row < 1 || row > len(v.runs) {
+		return run, false
+	}
+	return v.runs[row-1], true
+}
+
 func (v *RunsView) SetOnSelected(handler func(runId string)) {
 	v.onSelected = handler
 }
