@@ -108,6 +108,27 @@ ui:
   rollup_window: '168h'
 ```
 
+### Several servers
+
+Add a `servers` section with the same settings and pick one at start with
+`lazyflow -server prod`:
+
+```yaml
+servers:
+  prod:
+    base_url: 'https://airflow.example.com'
+    read_only: true        # lazyflow never changes anything there
+    auth:
+      username: 'viewer'
+      password: '...'
+```
+
+A server chosen by name is used as written; the `AIRFLOW_*` variables only apply
+without `-server`. Each has its own cache file.
+
+`read_only: true`, also allowed under `airflow`, or the `-read-only` option turns off
+trigger, pause, rerun and backfill. Their previews still work.
+
 A runtime debug log is written to `lazyflow.log` in the working directory
 (recreated on each launch).
 

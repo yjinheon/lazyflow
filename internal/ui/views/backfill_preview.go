@@ -20,7 +20,10 @@ type BackfillPreview struct {
 	Active    int                     // id of a backfill of the DAG that has not ended; 0 if none
 	DAGPaused bool
 	Zone      *time.Location // for showing dates
-	Changed   bool           // the runs differ from those the user confirmed
+	// Partitioned DAGs can be due on other dates than their partitions.
+	Partitioned bool
+	ReadOnly    bool // show the preview only
+	Changed     bool // the runs differ from those the user confirmed
 }
 
 // SameRuns reports whether two previews list the same runs.
@@ -88,6 +91,8 @@ func (v *BackfillPreviewView) blocked() string {
 		return "The list has changed since you confirmed it. Press e to preview it again."
 	case len(v.preview.Runs) == 0:
 		return "Nothing to create for these dates."
+	case v.preview.ReadOnly:
+		return "Read-only mode: these would be created, but not from here."
 	}
 	return ""
 }
@@ -134,6 +139,10 @@ func (v *BackfillPreviewView) render() {
 		fmt.Fprintf(&b, " [::b]y[::-] creates %s, [::b]e[::-] edits, [::b]Esc[::-] cancels\n", runs)
 	}
 	if v.preview != nil {
+		if v.preview.Partitioned && len(v.preview.Runs) == 0 {
+			b.WriteString(" [gray]The dates are those the runs are due on. If the DAG has a run_offset, that is[-]\n")
+			b.WriteString(" [gray]not the date of the partition: try a wider range.[-]\n")
+		}
 		if v.preview.outsideRange() {
 			b.WriteString(" [yellow]Some partitions are of other dates: this DAG runs them on the dates above.[-]\n")
 		}

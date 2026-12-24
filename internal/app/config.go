@@ -2,8 +2,12 @@ package app
 
 import (
 	"fmt"
+	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -11,14 +15,19 @@ import (
 
 type Config struct {
 	Airflow AirflowConfig `yaml:"airflow"`
-	UI      UIConfig      `yaml:"ui"`
-	Cache   CacheConfig   `yaml:"cache"`
+	// Servers are alternatives to Airflow, chosen by name at start.
+	Servers map[string]AirflowConfig `yaml:"servers"`
+	Server  string                   `yaml:"-"` // the chosen one; empty for Airflow
+	UI      UIConfig                 `yaml:"ui"`
+	Cache   CacheConfig              `yaml:"cache"`
 }
 
 type AirflowConfig struct {
 	BaseURL string     `yaml:"base_url"`
 	Timeout string     `yaml:"timeout"`
 	Auth    AuthConfig `yaml:"auth"`
+	// ReadOnly keeps the client from changing anything.
+	ReadOnly bool `yaml:"read_only"`
 }
 
 type AuthConfig struct {
@@ -83,8 +92,10 @@ func DefaultConfig() Config {
 	}
 }
 
-// LoadConfig loads configuration from file, then overlays environment variables.
-func LoadConfig() (Config, error) {
+// LoadConfig loads configuration from file, then overlays environment variables. With
+// the name of a server, that one is used exactly as written in the file: variables
+// left over from another server must not redirect it.
+func LoadConfig(server string) (Config, error) {
 	cfg := DefaultConfig()
 
 	// Try config file paths in order
@@ -98,6 +109,10 @@ func LoadConfig() (Config, error) {
 			return cfg, fmt.Errorf("parse config %s: %w", p, err)
 		}
 		break
+	}
+
+	if server != "" {
+		return cfg.withServer(server)
 	}
 
 	// Environment variable overrides
@@ -115,6 +130,28 @@ func LoadConfig() (Config, error) {
 		cfg.Airflow.Auth.Type = "token"
 	}
 
+	return cfg, nil
+}
+
+func (cfg Config) withServer(name string) (Config, error) {
+	server, ok := cfg.Servers[name]
+	if !ok {
+		names := slices.Sorted(maps.Keys(cfg.Servers))
+		if len(names) == 0 {
+			return cfg, fmt.Errorf("no server %q: the config file has no servers section", name)
+		}
+		return cfg, fmt.Errorf("no server %q: choose from %s", name, strings.Join(names, ", "))
+	}
+	if server.BaseURL == "" {
+		return cfg, fmt.Errorf("server %q has no base_url", name)
+	}
+	if server.Timeout == "" {
+		server.Timeout = cfg.Airflow.Timeout
+	}
+	cfg.Airflow, cfg.Server = server, name
+	// The cache knows DAGs by id only, and servers often share those.
+	ext := filepath.Ext(cfg.Cache.Path)
+	cfg.Cache.Path = strings.TrimSuffix(cfg.Cache.Path, ext) + "-" + url.PathEscape(name) + ext
 	return cfg, nil
 }
 

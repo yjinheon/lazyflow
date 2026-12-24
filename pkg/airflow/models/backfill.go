@@ -1,6 +1,9 @@
 package models
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // Backfill is the canonical backfill record used across the app.
 // (BackfillResponse is kept as an alias for compatibility with existing create code paths.)
@@ -23,6 +26,8 @@ type Backfill struct {
 	CompletedRuns int `json:"-"`
 	FailedRuns    int `json:"-"`
 	RunningRuns   int `json:"-"`
+	// MoreRuns is set when there are runs beyond those counted.
+	MoreRuns bool `json:"-"`
 }
 
 // BackfillResponse remains the API response type for POST /backfills (create).
@@ -73,6 +78,16 @@ func (d DryRunBackfill) Label(loc *time.Location) string {
 		return d.PartitionKey
 	}
 	return d.LogicalDate.In(loc).Format("2006-01-02 15:04 MST")
+}
+
+// Progress returns the finished and the total runs, as "3/10", or "3/10+" when not
+// all were counted.
+func (b *Backfill) Progress() string {
+	more := ""
+	if b.MoreRuns {
+		more = "+"
+	}
+	return fmt.Sprintf("%d/%d%s", b.CompletedRuns, b.TotalRuns, more)
 }
 
 // State derives a display state. Order matters: paused > completed > running.

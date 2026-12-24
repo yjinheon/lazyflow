@@ -508,7 +508,7 @@ func TestBackfillProgressCountsOnlyBackfillRuns(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"backfills":[{"id":1}]}`))
 	})
-	if _, err := loadBackfills(context.Background(), f.client, "etl"); err != nil {
+	if _, err := app.NewBackfillProgress(f.client).Load(context.Background(), "etl", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got := <-types; got != "backfill" { // others would use up the pages that are read
@@ -531,6 +531,18 @@ func TestBackfillFormDefaults(t *testing.T) {
 	f.app.SetFocus(f.layout.DagList())
 	if picked("etl") {
 		t.Error("used the calendar although the focus is elsewhere")
+	}
+}
+
+func TestBackfillDefaultFitsDAGsThatDependOnThePast(t *testing.T) {
+	f, _, a, _ := newBackfillFixture(t)
+	f.app.SetFocus(f.layout.DagList())
+	if got := a.defaults("etl").Reprocess; got != models.ReprocessNone {
+		t.Errorf("default %q", got)
+	}
+	f.store.SetTasks("etl", []models.Task{{TaskId: "a"}, {TaskId: "b", DependsOnPast: true}})
+	if got := a.defaults("etl").Reprocess; got != models.ReprocessFailed {
+		t.Errorf("default %q, which Airflow refuses", got)
 	}
 }
 

@@ -39,7 +39,7 @@ func (c *Client) ListFailedTaskInstances(ctx context.Context, since time.Time) (
 
 func (c *Client) listTaskInstances(ctx context.Context, filter map[string]any) (*models.TaskInstanceCollection, error) {
 	var out models.TaskInstanceCollection
-	if err := c.post(ctx, EndpointTaskInstanceBatch, filter, &out); err != nil {
+	if err := c.query(ctx, EndpointTaskInstanceBatch, filter, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -122,7 +122,11 @@ func (c *Client) ClearTasks(ctx context.Context, dagId, runId string, tis []mode
 
 func (c *Client) clearTasks(ctx context.Context, dagId string, body map[string]any) ([]models.TaskInstance, error) {
 	var out models.TaskInstanceCollection
-	if err := c.post(ctx, fmt.Sprintf(EndpointClearTasks, url.PathEscape(dagId)), body, &out); err != nil {
+	do := c.post
+	if body["dry_run"] == true {
+		do = c.query
+	}
+	if err := do(ctx, fmt.Sprintf(EndpointClearTasks, url.PathEscape(dagId)), body, &out); err != nil {
 		return nil, err
 	}
 	return out.TaskInstances, nil

@@ -40,7 +40,7 @@ func (c *Client) backfillAction(ctx context.Context, id int, action string) erro
 
 func (c *Client) DryRunBackfill(ctx context.Context, body models.BackfillRequest) (*models.DryRunResponse, error) {
 	var out models.DryRunResponse
-	if err := c.post(ctx, endpointBackfills+"/dry_run", body, &out); err != nil {
+	if err := c.query(ctx, endpointBackfills+"/dry_run", body, &out); err != nil {
 		return nil, fmt.Errorf("dry run: %w", err)
 	}
 	return &out, nil

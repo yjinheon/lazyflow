@@ -94,7 +94,7 @@ func (v *BackfillsView) UpdateList(bfs []models.Backfill) {
 			truncate(bf.DagId, 12),
 			fmt.Sprintf("[%s]%s[-]", stateColorHex, bf.State()),
 			fmt.Sprintf("%s -> %s", bf.FromDate.Format("2006-01-02"), bf.ToDate.Format("2006-01-02")),
-			fmt.Sprintf("%d/%d", bf.CompletedRuns, bf.TotalRuns),
+			bf.Progress(),
 			ago(bf.CreatedAt),
 		}
 		for c, s := range cells {
@@ -141,7 +141,7 @@ func (v *BackfillsView) UpdateDetail(bf *models.Backfill) {
 	fmt.Fprintf(&b, "MaxActiveRuns:   %d\n", bf.MaxActiveRuns)
 	fmt.Fprintf(&b, "ReprocessBeh.:   %s\n", bf.ReprocessBehavior)
 	fmt.Fprintf(&b, "State:           [%s]%s[-]\n", theme.GanttMarkupColor(stateTokenForBackfill(bf.State())), bf.State())
-	fmt.Fprintf(&b, "\nProgress: %s %d%% (%d/%d)\n", bar, pct, bf.CompletedRuns, bf.TotalRuns)
+	fmt.Fprintf(&b, "\nProgress: %s %d%% (%s)\n", bar, pct, bf.Progress())
 	fmt.Fprintf(&b, "\n[gray]Actions: [c]ancel  [p]ause  [u]npause[-]\n")
 	v.detail.SetText(b.String())
 }

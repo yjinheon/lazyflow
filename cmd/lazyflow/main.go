@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"log"
 	"os"
@@ -29,6 +30,15 @@ import (
 const taskHistoryWindow = 30 * 24 * time.Hour
 
 func main() {
+	server := flag.String("server", "", "name of a server from the servers section of the config file")
+	readOnly := flag.Bool("read-only", false, "never change anything in Airflow")
+	flag.Parse()
+	cfg, err := app.LoadConfig(*server)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+	cfg.Airflow.ReadOnly = cfg.Airflow.ReadOnly || *readOnly
+
 	// Debug log to file with microsecond resolution so we can correlate
 	// freezes with the last log line emitted before the UI stopped responding.
 	logFile, _ := os.Create("lazyflow.log")
@@ -60,11 +70,6 @@ func main() {
 	dispatcher := app.NewDispatcher(256)
 	go dispatcher.Start(context.Background(), tviewApp)
 
-	cfg, err := app.LoadConfig()
-	if err != nil {
-		log.Fatalf("load config: %v", err)
-	}
-
 	theme.ApplyTheme(theme.TokyoNightStorm)
 	mainLayout := layout.NewMainLayout(tviewApp)
 	store := state.NewStore()
@@ -77,6 +82,7 @@ func main() {
 		Password: cfg.Airflow.Auth.Password,
 		Token:    cfg.Airflow.Auth.Token,
 		AuthType: cfg.Airflow.Auth.Type,
+		ReadOnly: cfg.Airflow.ReadOnly,
 		Timeout:  app.ParseDuration(cfg.Airflow.Timeout, 30*time.Second),
 	})
 
@@ -758,8 +764,9 @@ func main() {
 		},
 	}
 
+	progress := app.NewBackfillProgress(client)
 	refreshBackfills := func(dagId string) {
-		bfs, err := loadBackfills(context.Background(), client, dagId)
+		bfs, err := progress.Load(context.Background(), dagId, time.Now())
 		if err != nil {
 			log.Printf("[ERROR] ListBackfills: %v", err)
 			return
@@ -792,7 +799,19 @@ func main() {
 
 	kb := ui.NewKeyBindings(tviewApp, mainLayout, store)
 
+	// mayWrite reports whether actions are allowed, and tells the user if not. The
+	// client refuses them anyway; this saves filling in a form for nothing.
+	mayWrite := func() bool {
+		if client.ReadOnly() {
+			mainLayout.StatusBar().SetStatus("[yellow]Read-only mode: nothing was changed.[-]")
+		}
+		return !client.ReadOnly()
+	}
+
 	kb.SetOnTrigger(func(dagId string) {
+		if !mayWrite() {
+			return
+		}
 		mainLayout.ShowTriggerModal(dagId, func(params layout.TriggerParams) {
 			go func() {
 				ctx := context.Background()
@@ -818,6 +837,9 @@ func main() {
 	})
 
 	kb.SetOnPause(func(dagId string) {
+		if !mayWrite() {
+			return
+		}
 		var dag models.DAG
 		for _, d := range store.GetDAGs() {
 			if d.DagId == dagId {
@@ -862,6 +884,9 @@ func main() {
 	kb.SetOnCalendarRefresh(func() { backfills.SyncCalendar(true) })
 
 	kb.SetOnBackfillCancel(func(id int) {
+		if !mayWrite() {
+			return
+		}
 		mainLayout.ShowBackfillCancelModal(id, func() {
 			go func() {
 				if err := client.CancelBackfill(context.Background(), id); err != nil {
@@ -877,6 +902,9 @@ func main() {
 	})
 
 	kb.SetOnBackfillPause(func(id int) {
+		if !mayWrite() {
+			return
+		}
 		go func() {
 			if err := client.PauseBackfill(context.Background(), id); err != nil {
 				dispatcher.Post(func() {
@@ -887,6 +915,9 @@ func main() {
 	})
 
 	kb.SetOnBackfillUnpause(func(id int) {
+		if !mayWrite() {
+			return
+		}
 		go func() {
 			if err := client.UnpauseBackfill(context.Background(), id); err != nil {
 				dispatcher.Post(func() {
@@ -987,7 +1018,7 @@ func main() {
 
 		// 2) One-shot fresh fetch so first-entry isn't blank for 5s.
 		fetch := func(ctx context.Context) {
-			bfs, err := loadBackfills(ctx, client, dagId)
+			bfs, err := progress.Load(ctx, dagId, time.Now())
 			if err != nil {
 				log.Printf("[ERROR] ListBackfills: %v", err)
 				return
@@ -1035,6 +1066,7 @@ func main() {
 	}()
 
 	// Show connection status in header
+	mainLayout.Header().SetServer(cfg.Server, cfg.Airflow.ReadOnly)
 	mainLayout.Header().SetConnection(cfg.Airflow.BaseURL, true)
 
 	if err := tviewApp.SetRoot(mainLayout.Root(), true).EnableMouse(true).Run(); err != nil {

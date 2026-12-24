@@ -10,6 +10,7 @@ type Task struct {
 	UpstreamTaskIds   []string `json:"upstream_task_ids"`
 	TriggerRule       string   `json:"trigger_rule"`
 	Retries           float64  `json:"retries"`
+	DependsOnPast     bool     `json:"depends_on_past"`
 }
 
 type TaskCollection struct {

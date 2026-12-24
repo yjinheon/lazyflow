@@ -80,3 +80,14 @@ func TestRerunViewWarnsThatThePausedDAGHoldsTasksBack(t *testing.T) {
 		}
 	}
 }
+
+func TestRerunReadOnly(t *testing.T) {
+	confirmed := false
+	v := NewRerunView(RerunTarget{DagId: "etl", RunId: "r", ReadOnly: true}, func(RerunOptions) {},
+		func(RerunOptions, []models.TaskInstance) { confirmed = true })
+	v.SetPreview(v.options, []models.TaskInstance{{TaskId: "load", MapIndex: -1, State: "success"}}, nil)
+	v.InputHandler()(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), nil)
+	if text := v.GetText(true); confirmed || !strings.Contains(text, "load") || !strings.Contains(text, "Read-only") {
+		t.Errorf("confirmed=%v\n%s", confirmed, text)
+	}
+}

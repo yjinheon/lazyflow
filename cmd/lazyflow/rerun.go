@@ -101,7 +101,7 @@ func (a *taskActions) Rerun() {
 		a.layout.StatusBar().SetStatus("[yellow]Put the cursor on a run or a task to rerun it.[-]")
 		return
 	}
-	target.DAGPaused = a.dag(target.DagId).IsPaused
+	target.DAGPaused, target.ReadOnly = a.dag(target.DagId).IsPaused, a.client.ReadOnly()
 
 	var view *views.RerunView
 	var cancel context.CancelFunc = func() {}

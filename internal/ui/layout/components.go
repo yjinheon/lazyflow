@@ -13,6 +13,11 @@ import (
 
 type Header struct {
 	*tview.TextView
+	server       string // name from the config; empty for the default one
+	readOnly     bool
+	host         string
+	connected    bool
+	dagCount     int
 }
 
 func NewHeader() *Header {
@@ -24,20 +29,40 @@ func NewHeader() *Header {
 	return h
 }
 
+// SetServer shows which server was chosen and whether it can be changed.
+func (h *Header) SetServer(name string, readOnly bool) {
+	h.server, h.readOnly = name, readOnly
+	h.render()
+}
+
 func (h *Header) SetConnection(host string, ok bool) {
 	h.SetInfo(host, ok, 0)
 }
 
 func (h *Header) SetInfo(host string, connected bool, dagCount int) {
-	status := fmt.Sprintf("[green]%s[-]", host)
-	if !connected {
-		status = fmt.Sprintf("[red]%s (disconnected)[-]", host)
+	h.host, h.connected, h.dagCount = host, connected, dagCount
+	h.render()
+}
+
+func (h *Header) render() {
+	var b strings.Builder
+	b.WriteString(" [::b]lazyflow[::-] v0.1.0 | ")
+	if h.server != "" {
+		fmt.Fprintf(&b, "[::b]%s[::-] ", tview.Escape(h.server))
 	}
-	extra := ""
-	if dagCount > 0 {
-		extra = fmt.Sprintf(" | DAGs: [yellow]%d[-]", dagCount)
+	if h.connected {
+		fmt.Fprintf(&b, "[green]%s[-]", h.host)
+	} else {
+		fmt.Fprintf(&b, "[red]%s (disconnected)[-]", h.host)
 	}
-	h.SetText(fmt.Sprintf(" [::b]lazyflow[::-] v0.1.0 | %s%s | [gray]?[-]:Help [gray]/[-]:Search", status, extra))
+	if h.readOnly {
+		b.WriteString(" | [yellow::b]READ-ONLY[-::-]")
+	}
+	if h.dagCount > 0 {
+		fmt.Fprintf(&b, " | DAGs: [yellow]%d[-]", h.dagCount)
+	}
+	b.WriteString(" | [gray]?[-]:Help [gray]/[-]:Search")
+	h.SetText(b.String())
 }
 
 func (h *Header) Root() *tview.TextView {
