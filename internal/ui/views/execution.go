@@ -2,6 +2,9 @@ package views
 
 import (
 	"fmt"
+	"slices"
+	"strings"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
@@ -34,7 +37,16 @@ func summarize(tis []models.TaskInstance) runSummary {
 	return s
 }
 
-// ExecutionView is the full-screen live run drill-in.
+// RunData is everything the run dashboard renders.
+type RunData struct {
+	Run       models.DAGRun
+	Instances []models.TaskInstance
+	Defs      []models.Task
+	Critical  map[string]bool          // task ids on the critical path
+	Averages  map[string]time.Duration // usual duration per task id
+}
+
+// ExecutionView is the live dashboard of one DAG run.
 type ExecutionView struct {
 	*tview.Flex
 
@@ -43,11 +55,10 @@ type ExecutionView struct {
 	detail   *tview.TextView
 	logs     *tview.TextView
 	miniDAG  *tview.TextView
-	gantt    *GanttView
 
-	tasks     []models.TaskInstance
-	defs      []models.Task
-	runId     string
+	data      RunData
+	rows      []taskRow
+	expanded  map[string]bool // TaskGroup id → members shown
 	onTaskSel func(taskId string)
 }
 
@@ -59,7 +70,7 @@ func NewExecutionView() *ExecutionView {
 		detail:   tview.NewTextView(),
 		logs:     tview.NewTextView(),
 		miniDAG:  tview.NewTextView(),
-		gantt:    NewGanttView(),
+		expanded: map[string]bool{},
 	}
 	v.setup()
 	return v
@@ -86,31 +97,36 @@ func (v *ExecutionView) setup() {
 	v.miniDAG.SetDynamicColors(true).SetWrap(false)
 	v.miniDAG.SetBorder(true).SetTitle(" DAG ")
 
-	centre := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(v.detail, 0, 1, false).
-		AddItem(v.logs, 0, 1, false)
+	left := tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(v.taskList, 0, 3, true).
+		AddItem(v.miniDAG, 0, 2, false)
 
 	right := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(v.miniDAG, 0, 3, false).
-		AddItem(v.gantt, 0, 2, false)
+		AddItem(v.detail, detailHeight, 0, false).
+		AddItem(v.logs, 0, 1, false)
 
 	body := tview.NewFlex().SetDirection(tview.FlexColumn).
-		AddItem(v.taskList, 0, 3, true).
-		AddItem(centre, 0, 5, false).
-		AddItem(right, 0, 4, false)
+		AddItem(left, 0, 1, true).
+		AddItem(right, 0, 1, false)
 
 	v.SetDirection(tview.FlexRow).
 		AddItem(v.summary, 3, 0, false).
 		AddItem(body, 0, 1, true)
 
 	v.taskList.SetSelectedFunc(func(row, _ int) {
-		if row > 0 && row <= len(v.tasks) && v.onTaskSel != nil {
-			v.onTaskSel(v.tasks[row-1].TaskId)
+		if row < 1 || row > len(v.rows) {
+			return
+		}
+		if r := v.rows[row-1]; r.group != "" {
+			v.expanded[r.group] = !v.expanded[r.group]
+			v.renderTaskList()
+		} else if v.onTaskSel != nil {
+			v.onTaskSel(r.taskId)
 		}
 	})
 	v.taskList.SetSelectionChangedFunc(func(row, _ int) {
-		if row > 0 && row <= len(v.tasks) {
-			v.renderDetail(v.tasks[row-1])
+		if row > 0 && row <= len(v.rows) {
+			v.renderDetail(v.rows[row-1])
 		}
 	})
 }
@@ -119,47 +135,21 @@ func (v *ExecutionView) SetOnTaskSelected(fn func(taskId string)) { v.onTaskSel 
 func (v *ExecutionView) Root() tview.Primitive                    { return v.Flex }
 func (v *ExecutionView) TaskList() *tview.Table                   { return v.taskList }
 
-func (v *ExecutionView) UpdateRun(run models.DAGRun, tis []models.TaskInstance, defs []models.Task, onCritical map[string]bool) {
-	// Preserve the user's current selection across poll-driven refreshes.
-	// Only reset to the first task when the run itself changes; otherwise the
-	// periodic "tasks" poll would snap the selection back to row 1 every tick.
-	sameRun := v.runId == run.RunId
-	prevTaskId := ""
-	if sameRun {
-		if r, _ := v.taskList.GetSelection(); r > 0 && r <= len(v.tasks) {
-			prevTaskId = v.tasks[r-1].TaskId
-		}
+// UpdateRun renders data. Within one run the cursor and expanded groups survive
+// poll-driven refreshes; another run starts afresh.
+func (v *ExecutionView) UpdateRun(data RunData) {
+	if data.Run.RunId != v.data.Run.RunId || data.Run.DagId != v.data.Run.DagId {
+		clear(v.expanded)
+		v.rows = nil
 	}
-
-	v.runId = run.RunId
-	v.tasks = tis
-	v.defs = defs
-	v.renderSummary(run, tis)
-	v.renderTaskList(tis)
+	v.data = data
+	v.renderTaskList()
+	v.renderSummary()
 	v.renderMiniDAG()
-	v.gantt.Update(run.RunId, tis, onCritical)
-
-	if len(tis) == 0 {
-		v.detail.SetText("[gray]No task instances loaded.")
-		return
-	}
-
-	// Re-select the previously selected task by id so the choice survives
-	// reordering; fall back to the first row for a new run or if it vanished.
-	row := 1
-	if prevTaskId != "" {
-		for i, ti := range tis {
-			if ti.TaskId == prevTaskId {
-				row = i + 1
-				break
-			}
-		}
-	}
-	v.taskList.Select(row, 0)
-	v.renderDetail(tis[row-1])
 }
 
-func (v *ExecutionView) renderSummary(run models.DAGRun, tis []models.TaskInstance) {
+func (v *ExecutionView) renderSummary() {
+	run, tis := v.data.Run, v.data.Instances
 	th := theme.ActiveTheme()
 	sym, color := th.StatusStyle(run.State)
 	s := summarize(tis)
@@ -167,42 +157,134 @@ func (v *ExecutionView) renderSummary(run models.DAGRun, tis []models.TaskInstan
 	if !run.StartDate.IsZero() {
 		start = run.StartDate.Format("01-02 15:04:05")
 	}
+	critical := ""
+	if slices.ContainsFunc(v.rows, func(r taskRow) bool { return r.critical }) {
+		critical = fmt.Sprintf("  -  [%s]critical path[-]", theme.GanttMarkupColor("critical"))
+	}
 	v.summary.SetText(fmt.Sprintf(
-		" [%s]%s %s[-]  -  %s  -  [green]%d/%d done[-] - [red]%d failed[-] - [gray]%d queued[-]  -  [gray]Enter load logs / 3 full logs[-]",
-		theme.MarkupHex(color), sym, run.RunId, start, s.Done, s.Total, s.Failed, s.Queued))
+		" [%s]%s %s[-]  -  %s  -  [green]%d/%d done[-] - [red]%d failed[-] - [gray]%d queued[-]  -  [gray]Enter load logs / 3 full logs[-]%s",
+		theme.MarkupHex(color), sym, run.RunId, start, s.Done, s.Total, s.Failed, s.Queued, critical))
 }
 
-func (v *ExecutionView) renderTaskList(tis []models.TaskInstance) {
+const (
+	taskLabelWidth = 26
+	taskBarWidth   = 12
+	detailHeight   = 8 // six lines and the border
+)
+
+func (v *ExecutionView) renderTaskList() {
 	th := theme.ActiveTheme()
+	selected := ""
+	if row, _ := v.taskList.GetSelection(); row > 0 && row <= len(v.rows) {
+		selected = v.rows[row-1].key()
+	}
+	v.rows = buildTaskRows(taskRowInput{
+		defs: v.data.Defs, instances: v.data.Instances,
+		averages: v.data.Averages, critical: v.data.Critical,
+		expanded: v.expanded, now: time.Now(),
+	})
+
 	v.taskList.Clear()
-	hdr := []string{"Task", "State", "Try"}
-	for i, h := range hdr {
-		c := tview.NewTableCell(h).SetTextColor(theme.ActiveTheme().TableHeaderText).SetSelectable(false)
-		if i == 0 {
-			c.SetExpansion(1)
-		}
-		v.taskList.SetCell(0, i, c)
+	for i, h := range []string{"Task", "State", "Time", "", "vs avg", "Wait", "Try"} {
+		v.taskList.SetCell(0, i, tview.NewTableCell(h).SetTextColor(th.TableHeaderText).SetSelectable(false))
 	}
-	for i, ti := range tis {
+	if len(v.rows) == 0 {
+		v.taskList.SetSelectable(false, false) // see DagListView.setup: header-only loop
+		v.detail.SetText("[gray]No task instances loaded.")
+		return
+	}
+	v.taskList.SetSelectable(true, false)
+
+	var longest time.Duration
+	for _, r := range v.rows {
+		longest = max(longest, r.duration)
+	}
+	cursor := 1
+	for i, r := range v.rows {
 		row := i + 1
-		sym, color := th.StatusStyle(ti.State)
-		v.taskList.SetCell(row, 0, tview.NewTableCell(truncate(ti.TaskId, 22)).SetExpansion(1))
-		v.taskList.SetCell(row, 1, tview.NewTableCell(fmt.Sprintf("%s %s", sym, ti.State)).SetTextColor(color))
-		v.taskList.SetCell(row, 2, tview.NewTableCell(fmt.Sprintf("%d", ti.TryNumber)))
+		if r.key() == selected {
+			cursor = row
+		}
+		sym, color := th.StatusStyle(r.state)
+		labelColor := th.PrimaryText
+		if r.critical {
+			labelColor = th.CriticalPath
+		}
+		ratio, slow := ratioText(r)
+		ratioColor := th.SecondaryText
+		if slow {
+			ratioColor = th.StatusPaused
+		}
+		for col, c := range []struct {
+			text  string
+			color tcell.Color
+		}{
+			{truncate(r.label, taskLabelWidth), labelColor},
+			{sym + " " + stateLabel(r.state), color},
+			{formatDuration(r.duration), th.PrimaryText},
+			{fmt.Sprintf("%-*s", taskBarWidth, durationBar(r.duration, longest, taskBarWidth)), color},
+			{ratio, ratioColor},
+			{formatDuration(r.wait), th.SecondaryText},
+			{fmt.Sprint(r.try), th.SecondaryText},
+		} {
+			v.taskList.SetCell(row, col, tview.NewTableCell(tview.Escape(c.text)).SetTextColor(c.color))
+		}
 	}
+	v.taskList.Select(cursor, 0)
+	v.renderDetail(v.rows[cursor-1])
 }
 
-func (v *ExecutionView) renderDetail(ti models.TaskInstance) {
-	start, end := "-", "-"
-	if ti.StartDate != nil && !ti.StartDate.IsZero() {
-		start = ti.StartDate.Format("01-02 15:04:05")
+func (v *ExecutionView) renderDetail(r taskRow) {
+	if r.group != "" {
+		v.detail.SetText(fmt.Sprintf(
+			"[yellow]Group:[-] %s\n[yellow]Instances:[-] %s\n[yellow]Duration:[-] %s from first start to last end\n[gray]Enter shows or hides the group's tasks.[-]",
+			tview.Escape(r.group), stateCounts(r.members), formatDuration(r.duration)))
+		return
 	}
-	if ti.EndDate != nil && !ti.EndDate.IsZero() {
-		end = ti.EndDate.Format("01-02 15:04:05")
+
+	ti, _ := models.PickInstance(r.members, r.taskId)
+	name := tview.Escape(r.taskId)
+	if len(r.members) > 1 {
+		name += fmt.Sprintf("  [gray]map index %d shown; all: %s[-]", ti.MapIndex, stateCounts(r.members))
+	}
+	stamp := func(t *time.Time) string {
+		if t == nil || t.IsZero() {
+			return "-"
+		}
+		return t.Format("01-02 15:04:05")
+	}
+	average := "-"
+	if r.average > 0 {
+		average = formatDuration(r.average)
 	}
 	v.detail.SetText(fmt.Sprintf(
-		"[yellow]Task:[-] %s\n[yellow]State:[-] %s\n[yellow]Operator:[-] %s\n[yellow]Try:[-] %d\n[yellow]Duration:[-] %.1fs\n[yellow]Pool:[-] %s\n[yellow]Queue:[-] %s\n[yellow]Start:[-] %s\n[yellow]End:[-] %s\n[yellow]Host:[-] %s",
-		ti.TaskId, ti.State, ti.Operator, ti.TryNumber, ti.Duration, ti.Pool, ti.Queue, start, end, ti.Hostname))
+		"[yellow]Task:[-] %s\n[yellow]State:[-] %s   [yellow]Try:[-] %d\n[yellow]Duration:[-] %s   [yellow]Average:[-] %s\n[yellow]Start:[-] %s   [yellow]End:[-] %s\n[yellow]Operator:[-] %s   [yellow]Host:[-] %s\n[yellow]Pool:[-] %s   [yellow]Queue:[-] %s",
+		name, stateLabel(ti.State), ti.TryNumber,
+		formatDuration(effectiveDuration(ti, time.Now())), average,
+		stamp(ti.StartDate), stamp(ti.EndDate), ti.Operator, ti.Hostname, ti.Pool, ti.Queue))
+}
+
+// stateLabel names a state; Airflow reports null before a task is scheduled.
+func stateLabel(state string) string {
+	if state == "" {
+		return "pending"
+	}
+	return state
+}
+
+// stateCounts summarises instances by state, most urgent first.
+func stateCounts(tis []models.TaskInstance) string {
+	counts := map[string]int{}
+	for _, ti := range tis {
+		counts[ti.State]++
+	}
+	var parts []string
+	for _, state := range stateUrgency {
+		if n := counts[state]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, stateLabel(state)))
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func (v *ExecutionView) renderMiniDAG() {
@@ -210,11 +292,8 @@ func (v *ExecutionView) renderMiniDAG() {
 	if w <= 0 {
 		w = 30
 	}
-	stateByTask := map[string]string{}
-	for _, ti := range v.tasks {
-		stateByTask[ti.TaskId] = ti.State
-	}
-	v.miniDAG.SetText(renderGraph(v.defs, func(id string) NodeState {
+	stateByTask := StateByTask(v.data.Instances)
+	v.miniDAG.SetText(renderGraph(v.data.Defs, func(id string) NodeState {
 		return NodeStateFromTI(stateByTask[id])
 	}, w))
 }

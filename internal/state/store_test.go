@@ -3,6 +3,7 @@ package state
 import (
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/yjinheon/lazyflow/pkg/airflow/models"
 )
@@ -63,21 +64,15 @@ func TestBackfills_setGetSelect(t *testing.T) {
 	}
 }
 
-func TestGanttMode_toggle(t *testing.T) {
+func TestTaskAverages_notifyOnlyOnChange(t *testing.T) {
 	s := NewStore()
 	var got atomic.Int32
-	s.Subscribe(EventGanttModeChanged, func(_ any) { got.Add(1) })
-	if s.GanttMode() {
-		t.Fatal("default should be false")
+	s.Subscribe(EventTaskAveragesChanged, func(_ any) { got.Add(1) })
+	for range 2 {
+		s.SetTaskAverages(map[string]time.Duration{"load": time.Minute})
 	}
-	s.SetGanttMode(true)
-	if !s.GanttMode() || got.Load() != 1 {
-		t.Fatal("toggle failed")
-	}
-	// Setting same value should NOT notify again (skip-on-no-change).
-	s.SetGanttMode(true)
-	if got.Load() != 1 {
-		t.Fatalf("expected no extra notify on no-change, got %d", got.Load())
+	if got.Load() != 1 || s.GetTaskAverages()["load"] != time.Minute {
+		t.Fatalf("notify=%d averages=%v", got.Load(), s.GetTaskAverages())
 	}
 }
 
