@@ -96,6 +96,9 @@ type ListOptions struct {
 	// RunAfterGte filters dag runs to run_after >= this instant. Zero = no filter.
 	// Prefer it over logical_date, which is null for asset-triggered runs.
 	RunAfterGte time.Time
+	// StartDateGte keeps only what started at or after this instant, which also
+	// leaves out anything not started yet. Zero = no filter.
+	StartDateGte time.Time
 	// UpdatedAtGte filters dag runs to those changed since this instant. Zero = no filter.
 	UpdatedAtGte time.Time
 }
@@ -118,6 +121,9 @@ func (o *ListOptions) apply(q url.Values) {
 	}
 	if !o.RunAfterGte.IsZero() {
 		q.Set("run_after_gte", o.RunAfterGte.UTC().Format(time.RFC3339))
+	}
+	if !o.StartDateGte.IsZero() {
+		q.Set("start_date_gte", o.StartDateGte.UTC().Format(time.RFC3339))
 	}
 	if !o.UpdatedAtGte.IsZero() {
 		q.Set("updated_at_gte", o.UpdatedAtGte.UTC().Format(time.RFC3339))

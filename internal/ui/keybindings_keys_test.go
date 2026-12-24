@@ -8,6 +8,8 @@ import (
 	"github.com/rivo/tview"
 	"github.com/yjinheon/lazyflow/internal/state"
 	"github.com/yjinheon/lazyflow/internal/ui/layout"
+	"github.com/yjinheon/lazyflow/internal/ui/views"
+	"github.com/yjinheon/lazyflow/pkg/airflow/models"
 )
 
 func newKB(t *testing.T) (*KeyBindings, *layout.MainLayout, *state.Store) {
@@ -86,17 +88,15 @@ func TestCycleTabSkipsHelp(t *testing.T) {
 	}
 }
 
-// 'g' toggles a view only on tasks/lineage; elsewhere it stays tview's jump-to-top.
+// 'g' toggles a view only on lineage; elsewhere it stays tview's jump-to-top.
 func TestGIsConditionallyConsumed(t *testing.T) {
 	kb, _, s := newKB(t)
 
-	for _, tab := range []string{"tasks", "lineage"} {
-		s.SetActiveTab(tab)
-		if got := kb.handle(key(tcell.KeyRune, 'g', tcell.ModNone)); got != nil {
-			t.Errorf("'g' on %q should be consumed", tab)
-		}
+	s.SetActiveTab("lineage")
+	if got := kb.handle(key(tcell.KeyRune, 'g', tcell.ModNone)); got != nil {
+		t.Error("'g' on lineage should be consumed")
 	}
-	for _, tab := range []string{"runs", "logs", "connections", "config"} {
+	for _, tab := range []string{"runs", "tasks", "logs", "connections", "config"} {
 		s.SetActiveTab(tab)
 		if got := kb.handle(key(tcell.KeyRune, 'g', tcell.ModNone)); got == nil {
 			t.Errorf("'g' on %q was swallowed; jump-to-top is lost", tab)
@@ -148,6 +148,8 @@ func TestEmptyTableNavigationDoesNotHang(t *testing.T) {
 	l.Connections().Update(nil)
 	l.Variables().Update(nil)
 	l.Config().Update(nil)
+	l.Backfills().UpdateList(nil)
+	l.Execution().UpdateRun(views.RunData{Run: models.DAGRun{RunId: "r1"}}) // run picked, tasks still loading
 
 	events := []*tcell.EventKey{
 		key(tcell.KeyUp, 0, tcell.ModNone),
@@ -172,6 +174,9 @@ func TestEmptyTableNavigationDoesNotHang(t *testing.T) {
 		l.Connections().Root(),
 		l.Variables().Root(),
 		l.Config().Root(),
+		l.Execution().TaskList(),
+		l.Gantt(),
+		l.Backfills().List(),
 		l.KpiBar().FocusPrimitive(),
 	}
 
@@ -238,5 +243,31 @@ func TestEscUnwindsDrillDown(t *testing.T) {
 	}
 	if app.GetFocus() != l.DagList() {
 		t.Error("Esc from DAG info should focus the DAG list")
+	}
+}
+
+// The gantt opens only through its own key, keeps the main layout's shortcuts
+// from firing behind it, and gives focus back where it came from.
+func TestGanttOpensOnlyByItsKey(t *testing.T) {
+	kb, l, s := newKB(t)
+	s.SetActiveTab("tasks")
+	l.SwitchTab("tasks")
+	kb.app.SetFocus(l.DagInfo().Meta())
+
+	kb.handle(key(tcell.KeyRune, 'g', tcell.ModNone))
+	if l.IsGanttVisible() {
+		t.Fatal("'g' opened the gantt")
+	}
+	kb.handle(key(tcell.KeyRune, 'T', tcell.ModNone))
+	if !l.IsGanttVisible() {
+		t.Fatal("'T' did not open the gantt")
+	}
+	kb.handle(key(tcell.KeyRune, '6', tcell.ModNone))
+	if s.ActiveTab() != "tasks" {
+		t.Errorf("a tab key acted behind the gantt: %q", s.ActiveTab())
+	}
+	kb.handle(key(tcell.KeyEsc, 0, tcell.ModNone))
+	if l.IsGanttVisible() || kb.app.GetFocus() != l.DagInfo().Meta() {
+		t.Errorf("Esc: visible=%v focus=%T", l.IsGanttVisible(), kb.app.GetFocus())
 	}
 }

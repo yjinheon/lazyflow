@@ -24,6 +24,9 @@ import (
 	"github.com/yjinheon/lazyflow/pkg/airflow/models"
 )
 
+// taskHistoryWindow bounds the runs a task's usual duration is based on.
+const taskHistoryWindow = 30 * 24 * time.Hour
+
 func main() {
 	// Debug log to file with microsecond resolution so we can correlate
 	// freezes with the last log line emitted before the UI stopped responding.
@@ -105,6 +108,7 @@ func main() {
 		}
 		cacheDAGRunsByDAG(bfCache, synced.Changed)
 		store.SetDAGStateRollup(metrics.RollupLatestState(synced.Runs))
+		store.SetRecentRuns(synced.Runs, synced.Truncated)
 	}
 	fetchHealth := func(ctx context.Context) {
 		h, err := client.GetHealth(ctx)
@@ -137,6 +141,48 @@ func main() {
 		}
 		bfCache.PutTaskInstances(dagId, runId, ti.TaskInstances)
 		store.SetTaskInstances(dagId, runId, ti.TaskInstances)
+	}
+
+	// loadTaskHistory caches a DAG's recent task instances once per session, so
+	// averages do not depend on which runs the user happened to open.
+	var historyLoaded sync.Map // dagId → struct{}
+	loadTaskHistory := func(ctx context.Context, dagId string) {
+		if _, done := historyLoaded.LoadOrStore(dagId, struct{}{}); done {
+			return
+		}
+		for page := range 3 {
+			ti, err := client.GetTaskInstances(ctx, dagId, "~", &api.ListOptions{
+				Limit: 100, Offset: page * 100, OrderBy: "-start_date",
+				StartDateGte: time.Now().Add(-taskHistoryWindow),
+			})
+			if err != nil {
+				log.Printf("[ERROR] task history %s: %v", dagId, err)
+				historyLoaded.Delete(dagId) // retry on the next run selection
+				return
+			}
+			byRun := map[string][]models.TaskInstance{}
+			for _, t := range ti.TaskInstances {
+				byRun[t.RunId] = append(byRun[t.RunId], t)
+			}
+			for runId, tis := range byRun {
+				bfCache.PutTaskInstances(dagId, runId, tis)
+			}
+			if len(ti.TaskInstances) < 100 {
+				return
+			}
+		}
+	}
+
+	// renderRun redraws the run dashboard from the store. UI goroutine only.
+	renderRun := func() {
+		dagId := store.SelectedDAG()
+		mainLayout.Tasks().UpdateRun(views.RunData{
+			Run:       selectedRun(store),
+			Instances: store.GetTaskInstances(dagId, store.SelectedRun()),
+			Defs:      store.GetTasks(dagId),
+			Critical:  store.GetCriticalPath(),
+			Averages:  store.GetTaskAverages(),
+		})
 	}
 
 	// Top KPI cards double as DAG-list filter tabs.
@@ -305,26 +351,42 @@ func main() {
 		})
 	})
 
-	// Task instances updated → refresh tasks view (table or gantt)
-	// and recompute critical path.
+	// Task instances updated → refresh the run dashboard, then recompute what is
+	// derived from them off the UI goroutine.
 	store.Subscribe(state.EventTaskInstancesUpdated, func(_ any) {
 		dispatcher.Post(func() {
-			tis := store.GetTaskInstances(store.SelectedDAG(), store.SelectedRun())
-			mainLayout.Tasks().UpdateRun(selectedRun(store), tis, store.GetTasks(store.SelectedDAG()), store.GetCriticalPath())
-			if store.GanttMode() {
-				mainLayout.Tasks().UpdateGantt(store.SelectedRun(), tis, store.GetCriticalPath())
-			}
+			renderRun()
 			if mainLayout.Lineage().IsGraphMode() {
-				mainLayout.Lineage().UpdateGraph(stateByTask(tis))
+				tis := store.GetTaskInstances(store.SelectedDAG(), store.SelectedRun())
+				mainLayout.Lineage().UpdateGraph(views.StateByTask(tis))
 			}
 		})
-		// Critical-path recompute off the UI goroutine.
 		go func() {
-			tasks := store.GetTasks(store.SelectedDAG())
-			tis := store.GetTaskInstances(store.SelectedDAG(), store.SelectedRun())
-			cp := views.ComputeCriticalPath(tasks, tis, time.Now())
-			store.SetCriticalPath(cp) // notifies only if changed
+			dagId, runId := store.SelectedDAG(), store.SelectedRun()
+			tis := store.GetTaskInstances(dagId, runId)
+			critical := views.ComputeCriticalPath(store.GetTasks(dagId), tis, time.Now())
+			history, _ := bfCache.GetTaskInstancesHistory(dagId, time.Now().Add(-taskHistoryWindow), 1000)
+			averages := metrics.TaskAverages(history, runId)
+			if store.SelectedDAG() != dagId || store.SelectedRun() != runId {
+				return // the user moved on
+			}
+			store.SetCriticalPath(critical) // both notify only if changed
+			store.SetTaskAverages(averages)
 		}()
+	})
+	store.Subscribe(state.EventCriticalPathChanged, func(_ any) { dispatcher.Post(renderRun) })
+	store.Subscribe(state.EventTaskAveragesChanged, func(_ any) { dispatcher.Post(renderRun) })
+
+	// Recent runs updated → feed the full-screen gantt
+	store.Subscribe(state.EventRecentRunsUpdated, func(_ any) {
+		dispatcher.Post(func() { mainLayout.Gantt().Update(store.GetRecentRuns()) })
+	})
+	mainLayout.Gantt().SetOnSelected(func(dagId string) {
+		mainLayout.HideGantt()
+		mainLayout.DagList().Choose(dagId)
+		mainLayout.SwitchTab("runs")
+		store.SetActiveTab("runs")
+		tviewApp.SetFocus(mainLayout.ActiveTabPrimitive())
 	})
 
 	// Lineage updated → refresh lineage view
@@ -333,34 +395,10 @@ func main() {
 			tasks := store.GetTasks(store.SelectedDAG())
 			mainLayout.Lineage().SetTasks(store.SelectedDAG(), tasks)
 			if mainLayout.Lineage().IsGraphMode() {
-				mainLayout.Lineage().UpdateGraph(stateByTask(store.GetTaskInstances(store.SelectedDAG(), store.SelectedRun())))
+				mainLayout.Lineage().UpdateGraph(views.StateByTask(store.GetTaskInstances(store.SelectedDAG(), store.SelectedRun())))
 			}
 			if store.SelectedRun() == "" {
 				mainLayout.Tasks().UpdateDefinitions(store.SelectedDAG(), tasks)
-			}
-		})
-	})
-
-	// Critical-path changed → if gantt active, re-render
-	store.Subscribe(state.EventCriticalPathChanged, func(_ any) {
-		dispatcher.Post(func() {
-			tis := store.GetTaskInstances(store.SelectedDAG(), store.SelectedRun())
-			mainLayout.Tasks().UpdateRun(selectedRun(store), tis, store.GetTasks(store.SelectedDAG()), store.GetCriticalPath())
-			if !store.GanttMode() {
-				return
-			}
-			mainLayout.Tasks().UpdateGantt(store.SelectedRun(), tis, store.GetCriticalPath())
-		})
-	})
-
-	// Gantt mode toggled → switch page; if entering gantt, render now.
-	store.Subscribe(state.EventGanttModeChanged, func(_ any) {
-		dispatcher.Post(func() {
-			on := store.GanttMode()
-			mainLayout.Tasks().SetGanttMode(on)
-			if on {
-				tis := store.GetTaskInstances(store.SelectedDAG(), store.SelectedRun())
-				mainLayout.Tasks().UpdateGantt(store.SelectedRun(), tis, store.GetCriticalPath())
 			}
 		})
 	})
@@ -397,6 +435,7 @@ func main() {
 		poller.StopSub("tasks")
 		poller.StopSub("exec-logs")
 		store.SetCriticalPath(nil)
+		store.SetTaskAverages(nil)
 		mainLayout.Runs().ClearFilter() // new DAG → drop any stale run-state filter
 		mainLayout.Tasks().UpdateDefinitions(dagId, nil)
 		mainLayout.Logs().SetMessage("Select a DAG run and task to view logs")
@@ -442,14 +481,10 @@ func main() {
 		defer debugutil.Tag("FZ-evt", "Runs.OnSelected END runId=%s", runId)
 		store.SelectRun(runId)
 		dagId := store.SelectedDAG()
-		run := selectedRun(store)
 		poller.StopSub("exec-logs")
 
 		mainLayout.Execution().SetLogMessage("Select a task to view logs")
-		mainLayout.Tasks().UpdateRun(run,
-			store.GetTaskInstances(dagId, runId),
-			store.GetTasks(dagId),
-			store.GetCriticalPath())
+		renderRun()
 
 		// SwitchTab/SetFocus run synchronously on the tview main goroutine because SetSelectedFunc fires from there — do NOT wrap in dispatcher.Post.
 		mainLayout.SwitchTab("tasks")
@@ -457,6 +492,7 @@ func main() {
 		tviewApp.SetFocus(mainLayout.ActiveTabPrimitive())
 
 		go fetchTaskInstances(context.Background(), dagId, runId)
+		go loadTaskHistory(context.Background(), dagId)
 		if len(store.GetTasks(dagId)) == 0 {
 			go func() {
 				ctx := context.Background()
@@ -891,12 +927,4 @@ func cacheDAGRunsByDAG(c cache.Cache, runs []models.DAGRun) {
 	for dagId, dagRuns := range byDAG {
 		c.PutDAGRuns(dagId, dagRuns)
 	}
-}
-
-func stateByTask(tis []models.TaskInstance) map[string]string {
-	states := make(map[string]string, len(tis))
-	for _, ti := range tis {
-		states[ti.TaskId] = ti.State
-	}
-	return states
 }

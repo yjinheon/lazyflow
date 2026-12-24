@@ -8,6 +8,7 @@ import (
 	"github.com/yjinheon/lazyflow/internal/debugutil"
 	"github.com/yjinheon/lazyflow/internal/state"
 	"github.com/yjinheon/lazyflow/internal/ui/layout"
+	"github.com/yjinheon/lazyflow/internal/ui/views"
 )
 
 var tabNames = []struct {
@@ -111,6 +112,10 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 		}
 	}
 
+	if kb.layout.IsGanttVisible() {
+		return kb.handleGantt(event)
+	}
+
 	// Special keys
 	switch event.Key() {
 	case tcell.KeyCtrlC:
@@ -182,24 +187,18 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 		return nil
 	case 'g':
 		// Consumed only where it toggles a view; elsewhere it stays tview's jump-to-top.
-		switch kb.store.ActiveTab() {
-		case "tasks":
-			kb.store.SetGanttMode(!kb.store.GanttMode())
-		case "lineage":
-			on := !kb.layout.Lineage().IsGraphMode()
-			kb.layout.Lineage().SetGraphMode(on)
-			if on {
-				dagId := kb.store.SelectedDAG()
-				runId := kb.store.SelectedRun()
-				stateByTask := map[string]string{}
-				for _, ti := range kb.store.GetTaskInstances(dagId, runId) {
-					stateByTask[ti.TaskId] = ti.State
-				}
-				kb.layout.Lineage().UpdateGraph(stateByTask)
-			}
-		default:
+		if kb.store.ActiveTab() != "lineage" {
 			return event
 		}
+		on := !kb.layout.Lineage().IsGraphMode()
+		kb.layout.Lineage().SetGraphMode(on)
+		if on {
+			tis := kb.store.GetTaskInstances(kb.store.SelectedDAG(), kb.store.SelectedRun())
+			kb.layout.Lineage().UpdateGraph(views.StateByTask(tis))
+		}
+		return nil
+	case 'T':
+		kb.layout.ShowGantt()
 		return nil
 
 	// DAG filters
@@ -297,6 +296,36 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 		return nil
 	}
 
+	return event
+}
+
+// handleGantt covers the full-screen gantt. Keys it does not know go to the
+// gantt itself, so none of the main layout's shortcuts fire behind it.
+func (kb *KeyBindings) handleGantt(event *tcell.EventKey) *tcell.EventKey {
+	switch event.Key() {
+	case tcell.KeyCtrlC:
+		kb.app.Stop()
+		return nil
+	case tcell.KeyEsc:
+		kb.layout.HideGantt()
+		return nil
+	case tcell.KeyF5:
+		if kb.onRefresh != nil {
+			kb.onRefresh()
+		}
+		return nil
+	}
+	switch event.Rune() {
+	case 'T':
+		kb.layout.HideGantt()
+		return nil
+	case '[':
+		kb.layout.Gantt().CycleWindow(-1)
+		return nil
+	case ']':
+		kb.layout.Gantt().CycleWindow(1)
+		return nil
+	}
 	return event
 }
 
