@@ -43,7 +43,7 @@ func (v *HelpView) render() {
 	row = v.addBinding(row, "8 / 9 / 0", "Global tabs: connections, variables, config")
 	row = v.addBinding(row, "< / >  ·  Shift+← / →", "Previous / next tab")
 	row = v.addBinding(row, "B", "Backfills")
-	row = v.addBinding(row, "g", "Toggle graph (Lineage)")
+	row = v.addBinding(row, "g", "Tasks: grid of the last 20 runs  ·  Monitor: all DAGs or the selected one  ·  Lineage: graph")
 	row = v.addBinding(row, "T", "DAG run gantt, full screen: [ / ] window, Enter opens the DAG's runs, Esc closes")
 	row = v.addBinding(row, "?", "Open this keymap page")
 

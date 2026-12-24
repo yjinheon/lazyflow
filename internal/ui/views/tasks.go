@@ -10,22 +10,26 @@ import (
 )
 
 // TasksView is the tasks tab. It shows the DAG's task definitions when no run
-// is selected and the run dashboard once one is.
+// is selected and the run dashboard once one is. The grid covers either while it
+// is switched on.
 type TasksView struct {
 	*tview.Pages
 
 	table *tview.Table
 	run   *ExecutionView
+	grid  *RunGridView
 
 	taskDefinitions []models.Task
 	activeTaskId    string
 	hasRun          bool
+	gridOn          bool
 	onSelected      func(taskId string)
 }
 
 const (
 	tasksPageDefs = "definitions"
 	tasksPageRun  = "run"
+	tasksPageGrid = "grid"
 )
 
 func NewTasksView() *TasksView {
@@ -33,11 +37,13 @@ func NewTasksView() *TasksView {
 		Pages: tview.NewPages(),
 		table: tview.NewTable(),
 		run:   NewExecutionView(),
+		grid:  NewRunGridView(),
 	}
 	v.setupTable()
 	v.run.SetOnTaskSelected(v.selectTask)
 	v.AddPage(tasksPageDefs, v.table, true, true)
 	v.AddPage(tasksPageRun, v.run.Root(), true, false)
+	v.AddPage(tasksPageGrid, v.grid, true, false)
 	return v
 }
 
@@ -103,12 +109,26 @@ func (v *TasksView) SetOnSelected(handler func(taskId string)) {
 
 // showActive brings the page matching the current mode to the front.
 func (v *TasksView) showActive() {
+	if v.gridOn {
+		v.SwitchToPage(tasksPageGrid)
+		return
+	}
 	if v.hasRun {
 		v.SwitchToPage(tasksPageRun)
 		return
 	}
 	v.SwitchToPage(tasksPageDefs)
 }
+
+// SetGridMode shows or leaves the grid of recent runs.
+func (v *TasksView) SetGridMode(on bool) {
+	v.gridOn = on
+	v.showActive()
+}
+
+func (v *TasksView) IsGridMode() bool { return v.gridOn }
+
+func (v *TasksView) Grid() *RunGridView { return v.grid }
 
 // UpdateRun renders the run dashboard for the selected run.
 func (v *TasksView) UpdateRun(data RunData) {

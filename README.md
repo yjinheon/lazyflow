@@ -19,6 +19,10 @@ Lazyflow is a terminal UI designed to simplify and accelerate interactions with 
   (level, timestamp, logger, plus Rich markup printed by your DAGs).
 - **DAG run gantt** — press `T` for a full-screen timeline of every DAG's runs over
   6h, 24h or 7d.
+- **Run grid** — press `g` on Tasks for tasks × the last 20 runs. A task that keeps
+  failing shows as a line; `Enter` on a cell opens that task's log.
+- **Fleet** — the Monitor tab lists every unpaused DAG by success rate, worst first,
+  and flags runs that take at least twice their usual time.
 - **Lineage graph** toggle for the Lineage tab.
 - **DAG actions** — trigger, pause/unpause, and backfill straight from the UI.
 - **Backfill management** — pause, unpause, and cancel running backfills.
@@ -123,7 +127,7 @@ Number keys work anywhere, including inside a run drill-down.
 | 9 | Variables |
 | 0 | Config |
 | B | Backfills (alias) |
-| g | Toggle Lineage graph |
+| g | With focus in the tab: Tasks: grid of the last 20 runs. Monitor: all DAGs (fleet) or the selected one. Lineage: graph |
 | T | DAG run gantt, full screen (`[` / `]` window, Enter opens the DAG's runs, Esc closes) |
 | Shift+← / Shift+→ | Previous / next tab |
 | < / > | Previous / next tab (for terminals that swallow Shift+arrows) |
@@ -136,7 +140,7 @@ Bare arrow keys belong to the focused widget, so only Shift+arrow cycles tabs.
 | --- | --- |
 | j / k · ↑ / ↓ | Move up / down |
 | h / l · ← / → | Scroll columns left / right |
-| g / G | Jump to top / bottom (outside the Lineage tab) |
+| g / G | Jump to top / bottom (`g` switches views inside the Tasks, Monitor and Lineage tabs) |
 | PgUp / PgDn | Page up / down |
 | Enter | Select / drill down |
 

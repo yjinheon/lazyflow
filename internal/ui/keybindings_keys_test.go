@@ -104,6 +104,40 @@ func TestGIsConditionallyConsumed(t *testing.T) {
 	}
 }
 
+// On tasks and monitor 'g' switches views, but only from inside the tab: the DAG
+// list keeps its jump-to-top. Esc leaves the grid before it leaves the tab.
+func TestGSwitchesGridAndFleet(t *testing.T) {
+	kb, l, s := newKB(t)
+	opened := 0
+	kb.SetOnGridOpened(func() { opened++ })
+	g := func() *tcell.EventKey { return kb.handle(key(tcell.KeyRune, 'g', tcell.ModNone)) }
+
+	kb.switchToTab("tasks")
+	if g() != nil || !l.Tasks().IsGridMode() || opened != 1 {
+		t.Fatalf("'g' on tasks: grid=%v opened=%d", l.Tasks().IsGridMode(), opened)
+	}
+	kb.handle(key(tcell.KeyEsc, 0, tcell.ModNone))
+	if l.Tasks().IsGridMode() || s.ActiveTab() != "tasks" {
+		t.Fatalf("Esc from the grid: grid=%v tab=%q", l.Tasks().IsGridMode(), s.ActiveTab())
+	}
+
+	kb.switchToTab("monitor")
+	if !l.IsFleetVisible() {
+		t.Fatal("the monitor should open on the fleet")
+	}
+	if g() != nil || l.IsFleetVisible() {
+		t.Fatal("'g' on monitor did not leave the fleet")
+	}
+	if !kb.inTabArea() {
+		t.Fatal("switching the monitor page lost the focus")
+	}
+
+	kb.app.SetFocus(l.DagList())
+	if g() == nil || l.IsFleetVisible() {
+		t.Fatal("'g' on the DAG list was swallowed; jump-to-top is lost")
+	}
+}
+
 // 'r' refreshes only on the monitor tab; elsewhere it reaches the widget.
 func TestRIsConditionallyConsumed(t *testing.T) {
 	kb, _, s := newKB(t)
@@ -177,6 +211,8 @@ func TestEmptyTableNavigationDoesNotHang(t *testing.T) {
 		l.Execution().TaskList(),
 		l.Gantt(),
 		l.Backfills().List(),
+		l.Fleet(),
+		l.Tasks().Grid(),
 		l.KpiBar().FocusPrimitive(),
 	}
 

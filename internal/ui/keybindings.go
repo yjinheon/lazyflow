@@ -52,6 +52,7 @@ type KeyBindings struct {
 	onBackfillUnpause func(id int)
 	onMonitorWindow   func(delta int)
 	onMonitorRefresh  func()
+	onGridOpened      func()
 }
 
 func NewKeyBindings(app *tview.Application, l *layout.MainLayout, s *state.Store) *KeyBindings {
@@ -67,6 +68,7 @@ func (kb *KeyBindings) SetOnBackfillPause(fn func(int))   { kb.onBackfillPause =
 func (kb *KeyBindings) SetOnBackfillUnpause(fn func(int)) { kb.onBackfillUnpause = fn }
 func (kb *KeyBindings) SetOnMonitorWindow(fn func(int))   { kb.onMonitorWindow = fn }
 func (kb *KeyBindings) SetOnMonitorRefresh(fn func())     { kb.onMonitorRefresh = fn }
+func (kb *KeyBindings) SetOnGridOpened(fn func())         { kb.onGridOpened = fn }
 
 // Install registers the global input capture on the tview application.
 func (kb *KeyBindings) Install() {
@@ -135,6 +137,10 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 				kb.switchToTab("tasks")
 				return nil
 			case "tasks":
+				if kb.layout.Tasks().IsGridMode() {
+					kb.showGrid(false)
+					return nil
+				}
 				kb.switchToTab("runs")
 				return nil
 			}
@@ -186,15 +192,27 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 		kb.app.SetFocus(kb.layout.ActiveTabPrimitive())
 		return nil
 	case 'g':
-		// Consumed only where it toggles a view; elsewhere it stays tview's jump-to-top.
-		if kb.store.ActiveTab() != "lineage" {
+		// Consumed only where it toggles a view; elsewhere, the DAG list included,
+		// it stays tview's jump-to-top.
+		tab := kb.store.ActiveTab()
+		if tab != "lineage" && !kb.inTabArea() {
 			return event
 		}
-		on := !kb.layout.Lineage().IsGraphMode()
-		kb.layout.Lineage().SetGraphMode(on)
-		if on {
-			tis := kb.store.GetTaskInstances(kb.store.SelectedDAG(), kb.store.SelectedRun())
-			kb.layout.Lineage().UpdateGraph(views.StateByTask(tis))
+		switch tab {
+		case "lineage":
+			on := !kb.layout.Lineage().IsGraphMode()
+			kb.layout.Lineage().SetGraphMode(on)
+			if on {
+				tis := kb.store.GetTaskInstances(kb.store.SelectedDAG(), kb.store.SelectedRun())
+				kb.layout.Lineage().UpdateGraph(views.StateByTask(tis))
+			}
+		case "tasks":
+			kb.showGrid(!kb.layout.Tasks().IsGridMode())
+		case "monitor":
+			kb.layout.ShowFleet(!kb.layout.IsFleetVisible())
+			kb.app.SetFocus(kb.layout.ActiveTabPrimitive())
+		default:
+			return event
 		}
 		return nil
 	case 'T':
@@ -391,6 +409,14 @@ var cycleTabNames = func() []string {
 }()
 
 // switchToTab activates a bottom tab and moves focus into it.
+func (kb *KeyBindings) showGrid(on bool) {
+	kb.layout.Tasks().SetGridMode(on)
+	kb.app.SetFocus(kb.layout.ActiveTabPrimitive())
+	if on && kb.onGridOpened != nil {
+		kb.onGridOpened()
+	}
+}
+
 func (kb *KeyBindings) switchToTab(name string) {
 	kb.layout.SwitchTab(name)
 	kb.store.SetActiveTab(name)

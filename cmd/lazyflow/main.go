@@ -221,6 +221,7 @@ func main() {
 		dispatcher.Post(func() {
 			dags := withLastRunState(store.GetDAGs(), store.GetDAGStateRollup())
 			mainLayout.DagList().Update(dags)
+			mainLayout.Fleet().UpdateDAGs(dags)
 			mainLayout.Header().SetInfo(cfg.Airflow.BaseURL, true, len(dags))
 			active, inactive := countDAGActivity(dags)
 			mainLayout.KpiBar().SetDAGCounts(active, inactive)
@@ -294,6 +295,54 @@ func main() {
 		}
 		return nil
 	}
+
+	// ----- Grid (tasks tab): task states over the DAG's recent runs -----
+	runHistory := app.NewRunHistory(client.ListRunTaskInstances)
+
+	refreshGrid := func() {
+		dispatcher.Post(func() {
+			dagId := store.SelectedDAG()
+			grid := mainLayout.Tasks().Grid()
+			if !mainLayout.Tasks().IsGridMode() || store.ActiveTab() != "tasks" || dagId == "" {
+				return
+			}
+			all := store.GetDAGRuns(dagId)
+			if len(all) == 0 {
+				return // not loaded yet, or the DAG never ran: see the subscriber below
+			}
+			runs := views.LatestRuns(all)
+			go func() {
+				byRun, partial, err := runHistory.Load(context.Background(), dagId, runs)
+				if err == nil {
+					for runId, tis := range byRun {
+						bfCache.PutTaskInstances(dagId, runId, tis)
+					}
+				}
+				dispatcher.Post(func() {
+					if store.SelectedDAG() != dagId {
+						return // the user moved on
+					}
+					if err != nil {
+						log.Printf("[ERROR] grid %s: %v", dagId, err)
+						mainLayout.StatusBar().SetError("grid: " + err.Error())
+						return
+					}
+					grid.Update(views.GridData{
+						DagId: dagId, Runs: runs, Instances: byRun, Defs: store.GetTasks(dagId), Partial: partial,
+					})
+				})
+			}()
+		})
+	}
+	store.Subscribe(state.EventDAGRunsUpdated, func(dagId any) {
+		refreshGrid()
+		dispatcher.Post(func() {
+			if id := store.SelectedDAG(); id == dagId && len(store.GetDAGRuns(id)) == 0 {
+				mainLayout.Tasks().Grid().SetMessage(id + " has not run yet")
+			}
+		})
+	})
+	store.Subscribe(state.EventTabChanged, func(_ any) { refreshGrid() })
 
 	refreshMonitor := func() {
 		if store.ActiveTab() != "monitor" {
@@ -401,9 +450,17 @@ func main() {
 	store.Subscribe(state.EventCriticalPathChanged, func(_ any) { dispatcher.Post(renderRun) })
 	store.Subscribe(state.EventTaskAveragesChanged, func(_ any) { dispatcher.Post(renderRun) })
 
-	// Recent runs updated → feed the full-screen gantt
+	// Recent runs updated → feed the full-screen gantt and the fleet list
 	store.Subscribe(state.EventRecentRunsUpdated, func(_ any) {
-		dispatcher.Post(func() { mainLayout.Gantt().Update(store.GetRecentRuns()) })
+		dispatcher.Post(func() {
+			runs, truncated := store.GetRecentRuns()
+			mainLayout.Gantt().Update(runs, truncated)
+			mainLayout.Fleet().UpdateRuns(runs, truncated)
+		})
+	})
+	mainLayout.Fleet().SetOnSelected(func(dagId string) {
+		mainLayout.DagList().Choose(dagId) // also turns the monitor to that DAG
+		tviewApp.SetFocus(mainLayout.ActiveTabPrimitive())
 	})
 	mainLayout.Gantt().SetOnSelected(func(dagId string) {
 		mainLayout.HideGantt()
@@ -467,6 +524,8 @@ func main() {
 		store.SetTaskAverages(nil)
 		mainLayout.Runs().ClearFilter() // new DAG → drop any stale run-state filter
 		mainLayout.Tasks().UpdateDefinitions(dagId, nil)
+		mainLayout.Tasks().Grid().SetMessage("Loading recent runs...")
+		mainLayout.ShowFleet(false)
 		mainLayout.Logs().SetMessage("Select a DAG run and task to view logs")
 		mainLayout.Code().SetMessage("Loading DAG source...")
 
@@ -505,13 +564,14 @@ func main() {
 	})
 
 	// Run selected -> drill down to the tasks tab (run dashboard) and fetch task instances.
-	mainLayout.Runs().SetOnSelected(func(runId string) {
+	openRun := func(runId string) {
 		debugutil.Tag("FZ-evt", "Runs.OnSelected START runId=%s", runId)
 		defer debugutil.Tag("FZ-evt", "Runs.OnSelected END runId=%s", runId)
 		store.SelectRun(runId)
 		dagId := store.SelectedDAG()
 		poller.StopSub("exec-logs")
 
+		mainLayout.Tasks().SetGridMode(false)
 		mainLayout.Execution().SetLogMessage("Select a task to view logs")
 		renderRun()
 
@@ -533,11 +593,12 @@ func main() {
 				store.SetTasks(dagId, tasks.Tasks)
 			}()
 		}
-	})
+	}
+	mainLayout.Runs().SetOnSelected(openRun)
 
 	// Task selected (definitions table or run dashboard) → load logs into both
 	// the dashboard preview pane and the logs tab, and tail while it runs.
-	mainLayout.Tasks().SetOnSelected(func(taskId string) {
+	openTask := func(taskId string) {
 		debugutil.Tag("FZ-evt", "Tasks.OnSelected START taskId=%s", taskId)
 		defer debugutil.Tag("FZ-evt", "Tasks.OnSelected END taskId=%s", taskId)
 		store.SelectTask(taskId)
@@ -579,6 +640,19 @@ func main() {
 			poller.Restart("exec-logs", 5*time.Second, fetchLogs)
 		} else {
 			poller.StopSub("exec-logs")
+		}
+	}
+	mainLayout.Tasks().SetOnSelected(openTask)
+	mainLayout.Tasks().Grid().SetOnSelected(func(runId, taskId string) {
+		dagId := store.SelectedDAG()
+		tis := mainLayout.Tasks().Grid().InstancesOf(runId)
+		if len(store.GetTaskInstances(dagId, runId)) == 0 {
+			store.SetTaskInstances(dagId, runId, tis) // the log request needs the try number
+		}
+		openRun(runId)
+		if _, ran := models.PickInstance(tis, taskId); ran {
+			mainLayout.Execution().FocusTask(taskId)
+			openTask(taskId)
 		}
 	})
 
@@ -723,10 +797,22 @@ func main() {
 	})
 
 	kb.SetOnMonitorWindow(func(delta int) {
+		if mainLayout.IsFleetVisible() {
+			mainLayout.Fleet().CycleWindow(delta)
+			return
+		}
 		mainLayout.Monitor().CycleWindow(delta)
 		refreshMonitor()
 	})
-	kb.SetOnMonitorRefresh(refreshMonitor)
+	kb.SetOnMonitorRefresh(func() {
+		if mainLayout.IsFleetVisible() {
+			runWindow.Reset()
+			go fetchRollup(context.Background())
+			return
+		}
+		refreshMonitor()
+	})
+	kb.SetOnGridOpened(refreshGrid)
 
 	kb.SetOnRefresh(func() {
 		runWindow.Reset()

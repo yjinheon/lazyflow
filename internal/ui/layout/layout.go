@@ -42,6 +42,8 @@ type MainLayout struct {
 	connectionsView *views.ConnectionsView
 	variablesView   *views.VariablesView
 	monitorView     *views.MonitorView
+	fleetView       *views.FleetView
+	monitorPages    *tview.Pages // fleet or monitorView
 	lineageView     *views.LineageView
 	backfillsView   *views.BackfillsView
 	helpView        *views.HelpView
@@ -74,6 +76,8 @@ func NewMainLayout(app *tview.Application) *MainLayout {
 		connectionsView: views.NewConnectionsView(),
 		variablesView:   views.NewVariablesView(),
 		monitorView:     views.NewMonitorView(),
+		fleetView:       views.NewFleetView(),
+		monitorPages:    tview.NewPages(),
 		lineageView:     views.NewLineageView(),
 		backfillsView:   views.NewBackfillsView(),
 		helpView:        views.NewHelpView(),
@@ -108,7 +112,9 @@ func (m *MainLayout) registerTabs() {
 	m.tabContent.AddPage("logs", m.logsView.Root(), true, false)
 	m.tabContent.AddPage("code", m.codeView.Root(), true, false)
 	m.tabContent.AddPage("lineage", m.lineageView.Root(), true, false)
-	m.tabContent.AddPage("monitor", m.monitorView.Root(), true, false)
+	m.monitorPages.AddPage(monitorPageFleet, m.fleetView, true, true)
+	m.monitorPages.AddPage(monitorPageDAG, m.monitorView.Root(), true, false)
+	m.tabContent.AddPage("monitor", m.monitorPages, true, false)
 	m.tabContent.AddPage("backfills", m.backfillsView.Root(), true, false)
 	m.tabContent.AddPage("connections", m.connectionsView.Root(), true, false)
 	m.tabContent.AddPage("variables", m.variablesView.Root(), true, false)
@@ -119,6 +125,27 @@ func (m *MainLayout) registerTabs() {
 func (m *MainLayout) SwitchTab(name string) {
 	m.tabContent.SwitchToPage(name)
 	m.tabBar.SetActive(name)
+}
+
+const (
+	monitorPageFleet = "fleet"
+	monitorPageDAG   = "dag"
+)
+
+// ShowFleet switches the monitor tab between the list of all DAGs and the
+// selected DAG's dashboard.
+func (m *MainLayout) ShowFleet(on bool) {
+	if on {
+		m.monitorPages.SwitchToPage(monitorPageFleet)
+		return
+	}
+	m.monitorPages.SwitchToPage(monitorPageDAG)
+}
+
+// IsFleetVisible reports which of the two the monitor tab shows.
+func (m *MainLayout) IsFleetVisible() bool {
+	name, _ := m.monitorPages.GetFrontPage()
+	return name == monitorPageFleet
 }
 
 // ShowHelp displays a help modal with keybinding reference.
@@ -222,7 +249,7 @@ func (m *MainLayout) ActiveTabPrimitive() tview.Primitive {
 	case "variables":
 		return m.variablesView
 	case "monitor":
-		return m.monitorView
+		return m.monitorPages
 	case "lineage":
 		return m.lineageView
 	case "backfills":
@@ -244,6 +271,7 @@ func (m *MainLayout) Config() *views.ConfigView           { return m.configView 
 func (m *MainLayout) Connections() *views.ConnectionsView { return m.connectionsView }
 func (m *MainLayout) Variables() *views.VariablesView     { return m.variablesView }
 func (m *MainLayout) Monitor() *views.MonitorView         { return m.monitorView }
+func (m *MainLayout) Fleet() *views.FleetView             { return m.fleetView }
 func (m *MainLayout) Lineage() *views.LineageView         { return m.lineageView }
 func (m *MainLayout) Backfills() *views.BackfillsView     { return m.backfillsView }
 func (m *MainLayout) Help() *views.HelpView               { return m.helpView }

@@ -136,6 +136,20 @@ func (v *ExecutionView) SetOnTaskSelected(fn func(taskId string)) { v.onTaskSel 
 func (v *ExecutionView) Root() tview.Primitive                    { return v.Flex }
 func (v *ExecutionView) TaskList() *tview.Table                   { return v.taskList }
 
+// FocusTask puts the cursor on taskId, opening its TaskGroup if it is folded.
+func (v *ExecutionView) FocusTask(taskId string) {
+	at := func() int {
+		return slices.IndexFunc(v.rows, func(r taskRow) bool { return r.taskId == taskId })
+	}
+	if group, _, ok := strings.Cut(taskId, "."); ok && at() < 0 {
+		v.expanded[group] = true
+		v.renderTaskList()
+	}
+	if i := at(); i >= 0 {
+		v.taskList.Select(i+1, 0)
+	}
+}
+
 // UpdateRun renders data. Within one run the cursor and expanded groups survive
 // poll-driven refreshes; another run starts afresh.
 func (v *ExecutionView) UpdateRun(data RunData) {

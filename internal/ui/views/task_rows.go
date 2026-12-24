@@ -42,33 +42,41 @@ type taskRowInput struct {
 	now       time.Time
 }
 
+// orderTasks lists every task that has an instance, in dependency order. Tasks no
+// longer in the DAG follow in arrival order.
+func orderTasks(defs []models.Task, tis []models.TaskInstance) []string {
+	pending := map[string]bool{}
+	var order []string
+	for _, ti := range tis {
+		pending[ti.TaskId] = true
+	}
+	take := func(id string) {
+		if pending[id] {
+			delete(pending, id)
+			order = append(order, id)
+		}
+	}
+	for _, level := range topoLevels(defs) {
+		for _, id := range level {
+			take(id)
+		}
+	}
+	for _, ti := range tis {
+		take(ti.TaskId)
+	}
+	return order
+}
+
 // buildTaskRows lists tasks in dependency order, folding mapped instances into
 // one row and TaskGroup members into their group's row unless it is expanded.
 func buildTaskRows(in taskRowInput) []taskRow {
 	byTask := map[string][]models.TaskInstance{}
-	var arrival []string
 	for _, ti := range in.instances {
-		if _, seen := byTask[ti.TaskId]; !seen {
-			arrival = append(arrival, ti.TaskId)
-		}
 		byTask[ti.TaskId] = append(byTask[ti.TaskId], ti)
 	}
-	// Dependency order first; tasks no longer in the DAG keep arrival order.
-	var order []string
-	for _, level := range topoLevels(in.defs) {
-		order = append(order, level...)
-	}
-	order = append(order, arrival...)
-
+	ids := orderTasks(in.defs, in.instances)
 	groups := map[string][]string{}
-	placed := map[string]bool{}
-	var ids []string
-	for _, id := range order {
-		if placed[id] || len(byTask[id]) == 0 {
-			continue
-		}
-		placed[id] = true
-		ids = append(ids, id)
+	for _, id := range ids {
 		if g, _, ok := strings.Cut(id, "."); ok {
 			groups[g] = append(groups[g], id)
 		}
