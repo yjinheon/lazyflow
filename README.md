@@ -134,7 +134,8 @@ A server chosen by name is used as written; the `AIRFLOW_*` variables only apply
 without `-server`. Each has its own cache file.
 
 `read_only: true`, also allowed under `airflow`, or the `-read-only` option turns off
-trigger, pause, rerun and backfill. Their previews still work.
+trigger, pause, rerun and backfill. Their previews still work. The header then says
+`READ-ONLY`. A server in `servers` does not take the setting over from `airflow`.
 
 A runtime debug log is written to `lazyflow.log` in the working directory
 (recreated on each launch).

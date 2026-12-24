@@ -18,7 +18,7 @@ type Header struct {
 	host         string
 	connected    bool
 	dagCount     int
-	importErrors int
+	importErrors string // how many; empty for none
 }
 
 func NewHeader() *Header {
@@ -37,8 +37,14 @@ func (h *Header) SetServer(name string, readOnly bool) {
 }
 
 // SetImportErrors shows how many DAG files Airflow could not load.
-func (h *Header) SetImportErrors(n int) {
-	h.importErrors = n
+func (h *Header) SetImportErrors(n int, more bool) {
+	h.importErrors = ""
+	if n > 0 {
+		h.importErrors = fmt.Sprint(n)
+		if more {
+			h.importErrors += "+"
+		}
+	}
 	h.render()
 }
 
@@ -68,8 +74,8 @@ func (h *Header) render() {
 	if h.dagCount > 0 {
 		fmt.Fprintf(&b, " | DAGs: [yellow]%d[-]", h.dagCount)
 	}
-	if h.importErrors > 0 {
-		fmt.Fprintf(&b, " | [red]Import errors: %d[-] [gray]E[-]:show", h.importErrors)
+	if h.importErrors != "" {
+		fmt.Fprintf(&b, " | [red]Import errors: %s[-] [gray]E[-]:show", h.importErrors)
 	}
 	b.WriteString(" | [gray]?[-]:Help [gray]/[-]:Search")
 	h.SetText(b.String())

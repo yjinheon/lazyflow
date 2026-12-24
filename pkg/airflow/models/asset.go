@@ -48,5 +48,6 @@ type ImportError struct {
 
 type ImportErrorCollection struct {
 	ImportErrors []ImportError `json:"import_errors"`
-	TotalEntries int           `json:"total_entries"`
+	TotalEntries int           `json:"total_entries"` // counts a file once for each of its DAGs
+	More         bool          `json:"-"`             // not all files were read
 }

@@ -75,8 +75,23 @@ func TestBackfillProgress(t *testing.T) {
 	if got := fmt.Sprint(progress(now.Add(5 * time.Second))); got != "[40/850]" || len(f.lists) != 1 || f.lists[0].UpdatedAtGte.IsZero() {
 		t.Errorf("poll: %s with %d requests", got, len(f.lists))
 	}
+	// Another DAG starts over.
+	f.sizes, f.done = []int{3}, 0
+	if bfs, err := p.Load(context.Background(), "other", now.Add(6*time.Second)); err != nil || bfs[0].Progress() != "0/3" {
+		t.Errorf("another DAG: %+v %v", bfs, err)
+	}
+	// A poll that could not read all changes is followed by a full load.
+	f.sizes, f.done = []int{2600}, 2600
+	_ = progress(now.Add(7 * time.Second))
+	f.lists = nil
+	_ = progress(now.Add(12 * time.Second))
+	_ = progress(now.Add(17 * time.Second))
+	if len(f.lists) == 0 || !f.lists[len(f.lists)-1].UpdatedAtGte.IsZero() {
+		t.Error("changes that were not read stay unread")
+	}
+	f.done = 40
 	f.sizes = []int{100, 9000, 5}
-	if got := fmt.Sprint(progress(now.Add(time.Hour))); got != "[5/5 40/2495+ 0/0+]" {
+	if got := fmt.Sprint(progress(now.Add(time.Hour))); got != "[5/5+ 40/2495+ 0/0+]" {
 		t.Errorf("more runs than are read: %s", got)
 	}
 }

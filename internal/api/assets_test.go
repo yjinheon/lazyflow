@@ -38,3 +38,30 @@ func TestAssetEvents(t *testing.T) {
 		t.Errorf("err=%v", err)
 	}
 }
+
+// total_entries counts a file once for each DAG it holds.
+func TestImportErrorsMore(t *testing.T) {
+	for total, more := range map[string]bool{"3": false, "101": true} {
+		c, srv := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"import_errors":[{"filename":"a.py"}],"total_entries":` + total + `}`))
+		}))
+		got, err := c.GetImportErrors(context.Background())
+		if err != nil || len(got.ImportErrors) != 1 || got.More != more {
+			t.Errorf("total %s: %+v %v", total, got, err)
+		}
+		srv.Close()
+	}
+}
+
+func TestGetDAGRun(t *testing.T) {
+	c, srv := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.EscapedPath() != "/api/v2/dags/etl/dagRuns/a%2Fb" {
+			t.Errorf("asked %s", r.URL.EscapedPath())
+		}
+		_, _ = w.Write([]byte(`{"dag_run_id":"a/b","state":"running","end_date":null}`))
+	}))
+	defer srv.Close()
+	if run, err := c.GetDAGRun(context.Background(), "etl", "a/b"); err != nil || run.State != "running" || !run.EndDate.IsZero() {
+		t.Errorf("%+v %v", run, err)
+	}
+}

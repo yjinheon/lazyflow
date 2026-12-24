@@ -67,3 +67,17 @@ func TestLoadConfigServer(t *testing.T) {
 		t.Errorf("no servers: %v", err)
 	}
 }
+
+func TestLoadConfigChecksServers(t *testing.T) {
+	for text, bad := range map[string]bool{
+		"servers: {prod: {base_url: http://p, readonly: true}}":                                            true,
+		"servers: {prod: {base_url: http://p, auth: {user: x}}}":                                           true,
+		"x: &a {username: u, password: 1234}\nservers: {prod: {base_url: http://p, auth: *a}}":             false,
+		"airflow: {base_url: http://a, old_setting: 1}\nui: {theme: dark}\nservers: {prod: {base_url: p}}": false,
+	} {
+		writeConfig(t, text)
+		if _, err := LoadConfig(""); (err != nil) != bad {
+			t.Errorf("%s: err=%v, want an error: %v", text, err, bad)
+		}
+	}
+}

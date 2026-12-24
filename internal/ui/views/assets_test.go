@@ -58,11 +58,18 @@ func TestAssetTraceViewWithoutRuns(t *testing.T) {
 		{TriggeredBy: []models.AssetEvent{{Name: "raw"}}},
 	} {
 		v.Update(trace)
+		screen := tcell.NewSimulationScreen("")
+		if err := screen.Init(); err != nil {
+			t.Fatal(err)
+		}
+		v.SetRect(0, 0, 80, 20)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
+			v.Draw(screen) // the hang needs one
 			for _, k := range []tcell.Key{tcell.KeyDown, tcell.KeyUp, tcell.KeyEnd, tcell.KeyEnter} {
 				v.InputHandler()(tcell.NewEventKey(k, 0, tcell.ModNone), nil)
+				v.Draw(screen)
 			}
 		}()
 		select {
@@ -78,8 +85,10 @@ func TestAssetTraceViewWithoutRuns(t *testing.T) {
 }
 
 func TestDescribeImportErrors(t *testing.T) {
-	text := DescribeImportErrors([]models.ImportError{{Filename: "a.py", StackTrace: "Traceback\nKeyError: [red]"}}, 3)
-	for _, want := range []string{"a.py", "KeyError: [red]", "and 2 more"} {
+	text := DescribeImportErrors(models.ImportErrorCollection{
+		ImportErrors: []models.ImportError{{Filename: "a.py", StackTrace: "Traceback\nKeyError: [red]"}}, More: true,
+	})
+	for _, want := range []string{"a.py", "KeyError: [red]", "and more"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q is not in\n%s", want, text)
 		}

@@ -8,8 +8,9 @@ import (
 )
 
 // DescribeImportErrors lists the files that failed to load, then the traceback of
-// each, as plain text. total counts those that are not in errs too.
-func DescribeImportErrors(errs []models.ImportError, total int) string {
+// each, as plain text.
+func DescribeImportErrors(found models.ImportErrorCollection) string {
+	errs := found.ImportErrors
 	if len(errs) == 0 {
 		return "Airflow loaded every DAG file."
 	}
@@ -17,8 +18,8 @@ func DescribeImportErrors(errs []models.ImportError, total int) string {
 	for _, e := range errs {
 		fmt.Fprintf(&b, "%s  %s\n", e.Timestamp.Format("2006-01-02 15:04:05"), e.Filename)
 	}
-	if more := total - len(errs); more > 0 {
-		fmt.Fprintf(&b, "and %d more\n", more)
+	if found.More {
+		b.WriteString("and more\n")
 	}
 	for _, e := range errs {
 		fmt.Fprintf(&b, "\n%s\n%s\n%s\n", e.Filename, strings.Repeat("-", len(e.Filename)), strings.TrimSpace(e.StackTrace))

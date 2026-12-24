@@ -75,17 +75,13 @@ func (p *BackfillProgress) Load(ctx context.Context, dagId string, now time.Time
 	p.lastSync = now
 
 	runs := make([]models.DAGRun, 0, len(p.runs))
-	oldest := now
 	for _, r := range p.runs {
 		runs = append(runs, r)
-		if !r.QueuedAt.IsZero() && r.QueuedAt.Before(oldest) {
-			oldest = r.QueuedAt
-		}
 	}
 	metrics.CountBackfillRuns(col.Backfills, runs)
 	for i := range col.Backfills {
-		// The runs left out are the oldest, and a backfill creates its own at once.
-		col.Backfills[i].MoreRuns = p.truncated && !col.Backfills[i].CreatedAt.After(oldest)
+		// Any of them: a new backfill that reprocesses dates takes over their old runs.
+		col.Backfills[i].MoreRuns = p.truncated
 	}
 	return col.Backfills, nil
 }

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
 	"net/url"
@@ -111,6 +112,9 @@ func LoadConfig(server string) (Config, error) {
 		if err := yaml.Unmarshal(data, &cfg); err != nil {
 			return cfg, fmt.Errorf("parse config %s: %w", p, err)
 		}
+		if err := checkServers(data); err != nil {
+			return cfg, fmt.Errorf("parse config %s: servers: %w", p, err)
+		}
 		break
 	}
 
@@ -134,6 +138,25 @@ func LoadConfig(server string) (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// checkServers refuses settings it does not know: a misspelt read_only would
+// otherwise leave the server open to changes.
+func checkServers(data []byte) error {
+	var file struct {
+		Servers map[string]any `yaml:"servers"`
+	}
+	if err := yaml.Unmarshal(data, &file); err != nil || len(file.Servers) == 0 {
+		return err
+	}
+	section, err := yaml.Marshal(file.Servers)
+	if err != nil {
+		return err
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(section))
+	decoder.KnownFields(true)
+	var servers map[string]AirflowConfig
+	return decoder.Decode(&servers)
 }
 
 func (cfg Config) withServer(name string) (Config, error) {

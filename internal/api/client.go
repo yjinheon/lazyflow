@@ -247,6 +247,16 @@ func (c *Client) GetDAGRuns(ctx context.Context, dagId string, opts *ListOptions
 	return &out, nil
 }
 
+// GetDAGRun returns one run as it is now.
+func (c *Client) GetDAGRun(ctx context.Context, dagId, runId string) (*models.DAGRun, error) {
+	var out models.DAGRun
+	endpoint := fmt.Sprintf(EndpointDAGRuns, url.PathEscape(dagId)) + "/" + url.PathEscape(runId)
+	if err := c.get(ctx, endpoint, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // GetDAGDetails returns a DAG with its start and end date.
 func (c *Client) GetDAGDetails(ctx context.Context, dagId string) (*models.DAGDetails, error) {
 	var out models.DAGDetails

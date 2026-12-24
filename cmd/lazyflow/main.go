@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -32,14 +34,18 @@ import (
 const taskHistoryWindow = 30 * 24 * time.Hour
 
 func main() {
-	server := flag.String("server", "", "name of a server from the servers section of the config file")
-	readOnly := flag.Bool("read-only", false, "never change anything in Airflow")
-	flag.Parse()
-	cfg, err := app.LoadConfig(*server)
+	opts, err := parseOptions(os.Args[1:])
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+	cfg, err := app.LoadConfig(opts.server)
 	if err != nil {
 		log.Fatalf("load config: %v", err)
 	}
-	cfg.Airflow.ReadOnly = cfg.Airflow.ReadOnly || *readOnly
+	cfg.Airflow.ReadOnly = cfg.Airflow.ReadOnly || opts.readOnly
 
 	// Debug log to file with microsecond resolution so we can correlate
 	// freezes with the last log line emitted before the UI stopped responding.
@@ -78,15 +84,7 @@ func main() {
 	bfCache := newHistoryCache(cfg)
 	defer bfCache.Close()
 
-	client := api.NewClient(api.ClientConfig{
-		BaseURL:  cfg.Airflow.BaseURL,
-		Username: cfg.Airflow.Auth.Username,
-		Password: cfg.Airflow.Auth.Password,
-		Token:    cfg.Airflow.Auth.Token,
-		AuthType: cfg.Airflow.Auth.Type,
-		ReadOnly: cfg.Airflow.ReadOnly,
-		Timeout:  app.ParseDuration(cfg.Airflow.Timeout, 30*time.Second),
-	})
+	client := newClient(cfg.Airflow)
 
 	poller := app.NewPoller(context.Background())
 	defer poller.Stop()
@@ -145,7 +143,7 @@ func main() {
 		}
 		dispatcher.Post(func() {
 			importErrors = *found
-			mainLayout.Header().SetImportErrors(found.TotalEntries)
+			mainLayout.Header().SetImportErrors(len(found.ImportErrors), found.More)
 		})
 	}
 	fetchPools := func(ctx context.Context) {
@@ -218,6 +216,9 @@ func main() {
 		}
 	}
 
+	// opened is the run opened last, as Airflow described it then. UI goroutine only.
+	var opened models.DAGRun
+
 	// renderRun redraws the run dashboard from the store. UI goroutine only.
 	renderRun := func() {
 		dagId := store.SelectedDAG()
@@ -228,6 +229,9 @@ func main() {
 		run := selectedRun(store)
 		if known, ok := mainLayout.Backfills().Calendar().Run(dagId, run.RunId); ok && run.State == "" {
 			run = known // opened from the calendar, older than the lists
+		}
+		if run.State == "" && opened.DagId == dagId && opened.RunId == run.RunId {
+			run = opened
 		}
 		mainLayout.Tasks().UpdateRun(views.RunData{
 			Total:     total,
@@ -518,13 +522,9 @@ func main() {
 		}
 	})
 	reportFinished := func(runs []models.DAGRun) {
-		for _, r := range watch.Finished(runs) {
+		if ended := watch.Finished(runs); len(ended) > 0 {
 			ring.Store(cfg.UI.Bell)
-			color := "green"
-			if r.State == "failed" {
-				color = "red"
-			}
-			mainLayout.StatusBar().SetStatus(fmt.Sprintf("[%s]%s ended: %s[-]  %s", color, r.DagId, r.State, tview.Escape(r.RunId)))
+			mainLayout.StatusBar().SetStatus(describeEnded(ended))
 		}
 	}
 	store.Subscribe(state.EventRecentRunsUpdated, func(_ any) {
@@ -706,7 +706,6 @@ func main() {
 		defer debugutil.Tag("FZ-evt", "Runs.OnSelected END runId=%s", runId)
 		store.SelectRun(runId)
 		dagId := store.SelectedDAG()
-		watch.Opened(selectedRun(store))
 
 		mainLayout.Tasks().SetGridMode(false)
 		logs.Close("Select a task to view logs")
@@ -717,6 +716,24 @@ func main() {
 		store.SetActiveTab("tasks")
 		tviewApp.SetFocus(mainLayout.ActiveTabPrimitive())
 
+		// The lists may be out of date or lack the run, so ask for the run itself.
+		go func() {
+			run, err := client.GetDAGRun(context.Background(), dagId, runId)
+			dispatcher.Post(func() {
+				if err == nil {
+					opened = *run
+					watch.Opened(opened)
+				}
+				if store.SelectedDAG() != dagId || store.SelectedRun() != runId {
+					return
+				}
+				if status := (*api.StatusError)(nil); errors.As(err, &status) && status.Code == http.StatusNotFound {
+					poller.StopSub("tasks")
+					mainLayout.StatusBar().SetError("this run no longer exists in Airflow")
+				}
+				renderRun()
+			})
+		}()
 		go func() {
 			fetchTaskInstances(context.Background(), dagId, runId)
 			if onLoaded != nil {
@@ -1008,7 +1025,7 @@ func main() {
 	kb.SetOnWhy(actions.Why)
 	kb.SetOnAssets(actions.Assets)
 	kb.SetOnImportErrors(func() {
-		mainLayout.ShowLongText(" Import errors ", views.DescribeImportErrors(importErrors.ImportErrors, importErrors.TotalEntries))
+		mainLayout.ShowLongText(" Import errors ", views.DescribeImportErrors(importErrors))
 	})
 
 	kb.SetOnRefresh(func() {

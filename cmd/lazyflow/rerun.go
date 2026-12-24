@@ -109,6 +109,10 @@ func (a *taskActions) Assets() {
 		target = views.RerunTarget{DagId: a.store.SelectedDAG(), RunId: a.store.SelectedRun()}
 		ok = target.RunId != ""
 	}
+	if a.store.ActiveTab() == "backfills" && a.layout.Backfills().IsCalendarMode() {
+		run, found := a.layout.Backfills().Calendar().RunUnderCursor()
+		target, ok = views.RerunTarget{DagId: run.DagId, RunId: run.RunId}, found
+	}
 	if !ok {
 		a.layout.StatusBar().SetStatus("[yellow]Put the cursor on a run to see what triggered it.[-]")
 		return
@@ -131,11 +135,11 @@ func (a *taskActions) Assets() {
 	}()
 }
 
-// explainAssetError covers a bug of Airflow 3.2: it fails to list an asset event as
+// explainAssetError hints at a bug of Airflow 3.2, the likely cause: it fails to list an asset event as
 // long as a run that the event triggered has not started.
 func explainAssetError(err error) error {
 	if status := (*api.StatusError)(nil); errors.As(err, &status) && status.Code == http.StatusInternalServerError {
-		return errors.New("Airflow cannot list these until every run they triggered has started.")
+		return errors.New("Airflow failed (500), as 3.2 does until all triggered runs have started.")
 	}
 	return err
 }
@@ -170,7 +174,9 @@ func (a *taskActions) Rerun() {
 		a.layout.DismissModal()
 		a.layout.StatusBar().SetStatus("Rerunning...")
 		go func() {
-			cleared, err := a.client.ClearTasks(context.Background(), target.DagId, target.RunId, tis, options.OnlyFailed)
+			ctx := context.Background()
+			before, beforeErr := a.client.GetDAGRun(ctx, target.DagId, target.RunId)
+			cleared, err := a.client.ClearTasks(ctx, target.DagId, target.RunId, tis, options.OnlyFailed)
 			a.post(func() {
 				switch {
 				case err != nil:
@@ -179,7 +185,9 @@ func (a *taskActions) Rerun() {
 				case len(cleared) == 0:
 					a.layout.StatusBar().SetStatus("[yellow]Nothing was rerun: the tasks have changed in the meantime.[-]")
 				default:
-					a.watch.Started(knownRun(a.store, target.DagId, target.RunId))
+					if beforeErr == nil {
+						a.watch.Started(*before)
+					}
 					a.layout.StatusBar().SetStatus(fmt.Sprintf("[green]%s: %s will run again[-]", target.DagId, views.CountTasks(len(cleared))))
 				}
 			})

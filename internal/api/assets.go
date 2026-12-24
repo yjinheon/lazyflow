@@ -44,5 +44,6 @@ func (c *Client) GetImportErrors(ctx context.Context) (*models.ImportErrorCollec
 	if err := c.get(ctx, endpointImportErrors, &ListOptions{Limit: PageSize, OrderBy: "-timestamp"}, &out); err != nil {
 		return nil, err
 	}
+	out.More = out.TotalEntries > PageSize
 	return &out, nil
 }

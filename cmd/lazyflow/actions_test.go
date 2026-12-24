@@ -75,6 +75,10 @@ func TestRerunClearsExactlyThePreview(t *testing.T) {
 	var mu sync.Mutex
 	var bodies []map[string]any
 	f := newUIFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"dag_id":"etl","dag_run_id":"r1","state":"failed","end_date":"2026-12-24T03:00:00Z"}`))
+			return
+		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		mu.Lock()
@@ -84,8 +88,9 @@ func TestRerunClearsExactlyThePreview(t *testing.T) {
 			{"task_id":"load","map_index":3,"state":"failed"},{"task_id":"report","map_index":-1,"state":"upstream_failed"}]}`))
 	})
 	refreshed := make(chan string, 1)
+	watch := &runWatch{}
 	a := &taskActions{
-		client: f.client, store: f.store, post: f.post, layout: f.layout, logs: &logPane{},
+		client: f.client, store: f.store, post: f.post, layout: f.layout, logs: &logPane{}, watch: watch,
 		refresh: func(dagId, runId string) { refreshed <- dagId + "/" + runId },
 	}
 	f.store.SetActiveTab("monitor")
@@ -113,6 +118,14 @@ func TestRerunClearsExactlyThePreview(t *testing.T) {
 	}
 	if got := <-refreshed; got != "etl/r1" {
 		t.Errorf("refreshed %q", got)
+	}
+	(<-f.posts)()
+	old := time.Date(2026, 12, 24, 3, 0, 0, 0, time.UTC)
+	end := func(at time.Time) int {
+		return len(watch.Finished([]models.DAGRun{{DagId: "etl", RunId: "r1", State: "failed", EndDate: at}}))
+	}
+	if end(old) != 0 || end(old.Add(time.Minute)) != 1 {
+		t.Error("the end of the rerun is not told, or that of the run before")
 	}
 
 	mu.Lock()
@@ -644,7 +657,7 @@ func TestAssetsOpensTheRunBefore(t *testing.T) {
 	(<-f.posts)()
 	found := false
 	for row := range view.GetRowCount() {
-		found = found || strings.Contains(view.GetCell(row, 0).Text, "has started")
+		found = found || strings.Contains(view.GetCell(row, 0).Text, "as 3.2 does")
 	}
 	if !found {
 		t.Error("the bug of Airflow is not explained")
@@ -652,5 +665,34 @@ func TestAssetsOpensTheRunBefore(t *testing.T) {
 	f.press(tcell.KeyEnter, 0)
 	if opened != "ingest/i1" || f.layout.IsModalVisible() {
 		t.Errorf("opened %q, dialog open %v", opened, f.layout.IsModalVisible())
+	}
+}
+
+func TestPreviewsKnowTheyAreReadOnly(t *testing.T) {
+	srv := &backfillServer{runs: oneRun}
+	f, _, a, _ := newBackfillFixture(t)
+	writable := f.client
+	web := httptest.NewServer(srv)
+	defer web.Close()
+	a.client = newClient(app.AirflowConfig{BaseURL: web.URL, Auth: app.AuthConfig{Token: "x"}, ReadOnly: true})
+	openPreview(t, f, a, "Read-only mode")
+	f.press(tcell.KeyRune, 'y')
+	if _, creations := srv.asked(); len(creations) != 0 || !f.layout.IsModalVisible() {
+		t.Error("created")
+	}
+	f.layout.DismissModal()
+
+	f.store.SetActiveTab("runs")
+	f.layout.SwitchTab("runs")
+	f.layout.Runs().Update([]models.DAGRun{{DagId: "etl", RunId: "r", State: "success"}})
+	for client, want := range map[*api.Client]bool{a.client: true, writable: false} {
+		actions := &taskActions{client: client, store: f.store, post: f.post, layout: f.layout, logs: &logPane{}}
+		actions.Rerun()
+		view := f.app.GetFocus().(*views.RerunView)
+		view.SetPreview(views.RerunOptions{}, []models.TaskInstance{{TaskId: "a", MapIndex: -1}}, nil)
+		if got := strings.Contains(view.GetText(true), "Read-only mode"); got != want {
+			t.Errorf("rerun says read-only: %v, want %v", got, want)
+		}
+		f.layout.DismissModal()
 	}
 }
