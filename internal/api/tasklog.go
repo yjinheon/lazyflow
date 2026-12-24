@@ -37,11 +37,17 @@ func (e logException) String() string {
 
 func renderTaskLog(entries []logEntry) models.TaskLog {
 	var text strings.Builder
-	last := ""
+	last, stderr := "", ""
 	for _, e := range entries {
 		text.WriteString(formatLogLine(e.Timestamp, e.Logger, e.Level, e.Event))
 		text.WriteString(formatTraceback(e.ErrorDetail))
 		if level := strings.ToLower(e.Level); level != "error" && level != "critical" {
+			continue
+		}
+		// Airflow labels all of a task's stderr as errors, even a warning printed
+		// on the way out.
+		if e.Logger == "task.stderr" {
+			stderr = e.Event
 			continue
 		}
 		// The final error counts, not an exception the task went on from. When it
@@ -50,6 +56,9 @@ func renderTaskLog(entries []logEntry) models.TaskLog {
 		if len(e.ErrorDetail) > 0 {
 			last = e.ErrorDetail[0].String()
 		}
+	}
+	if last == "" {
+		last = stderr
 	}
 	return models.TaskLog{Text: text.String(), LastError: strings.Join(strings.Fields(last), " ")}
 }

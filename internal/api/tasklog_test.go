@@ -45,6 +45,13 @@ INFO - cleaning up
 	if got := renderTaskLog(killed); got.LastError != "Process terminated by signal" {
 		t.Errorf("an exception the task survived hides what ended it: %q", got.LastError)
 	}
+	warning := logEntry{Level: "error", Logger: "task.stderr", Event: "ResourceWarning: unclosed socket"}
+	if got := renderTaskLog(append(entries[:len(entries):len(entries)], warning)); got.LastError != "ConnectionError: cannot reach g14" {
+		t.Errorf("stderr output hides the exception: %q", got.LastError)
+	}
+	if got := renderTaskLog([]logEntry{warning}); got.LastError != warning.Event {
+		t.Errorf("with nothing but stderr LastError=%q", got.LastError)
+	}
 	if got := renderTaskLog(entries[:2]); got.LastError != "about to fail" {
 		t.Errorf("without an exception LastError=%q", got.LastError)
 	}

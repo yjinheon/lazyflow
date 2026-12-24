@@ -183,7 +183,7 @@ func (m *MainLayout) ShowSearch() {
 	})
 
 	overlay := tview.NewPages().
-		AddPage("main", m.root, true, true).
+		AddPage("main", backdrop{m.root}, true, true).
 		AddPage("search", centerPrimitive(input, 40, 3), true, true)
 	m.searchOpen = true
 	m.app.SetRoot(overlay, true)

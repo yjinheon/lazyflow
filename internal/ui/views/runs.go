@@ -18,6 +18,7 @@ type RunsView struct {
 	stateFilter string          // "" = all
 	since       time.Time       // window cutoff for success/failed (zero = none)
 	activeRunId string          // committed via Enter; distinct from the cursor row
+	missing     string          // run the cursor was on when it left the list; see applyFilter
 	loading     bool            // no answer yet for the DAG on screen
 	failure     string          // why loading failed
 	onSelected  func(runId string)
@@ -28,7 +29,32 @@ func NewRunsView() *RunsView {
 		Table: tview.NewTable(),
 	}
 	v.setup()
+	v.SetSelectionChangedFunc(func(int, int) { v.settleCursor() }) // incl. mouse clicks
+	v.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if v.missing != "" {
+			v.settleCursor()
+			if event.Key() == tcell.KeyEnter {
+				return nil // show where the cursor is before opening anything
+			}
+		}
+		return event
+	})
 	return v
+}
+
+// settleCursor accepts the line the cursor is on as the user's choice.
+func (v *RunsView) settleCursor() {
+	v.missing = ""
+	v.styleCursor()
+}
+
+func (v *RunsView) styleCursor() {
+	th := theme.ActiveTheme()
+	style := tcell.StyleDefault.Background(th.TableSelected).Foreground(th.PrimaryText).Attributes(tcell.AttrBold)
+	if v.missing != "" {
+		style = tcell.StyleDefault.Background(th.PrimaryBg).Foreground(th.PrimaryText)
+	}
+	v.SetSelectedStyle(style)
 }
 
 func (v *RunsView) setup() {
@@ -39,10 +65,7 @@ func (v *RunsView) setup() {
 	// infinite loop in Table.InputHandler down→backwards (table.go:1428).
 	v.SetSelectable(false, false)
 	v.SetFixed(1, 0)
-	v.SetSelectedStyle(tcell.StyleDefault.
-		Background(theme.ActiveTheme().TableSelected).
-		Foreground(theme.ActiveTheme().PrimaryText).
-		Attributes(tcell.AttrBold))
+	v.styleCursor()
 	v.SetFocusFunc(func() { v.SetBorderColor(theme.ActiveTheme().BorderFocused) })
 	v.SetBlurFunc(func() { v.SetBorderColor(theme.ActiveTheme().BorderColor) })
 
@@ -88,10 +111,11 @@ func (v *RunsView) emptyHint() string {
 	return "No runs for this DAG — press t to trigger one, or b to backfill."
 }
 
-// Selected returns the run under the cursor.
+// Selected returns the run under the cursor. There is none while that run is
+// missing from the list.
 func (v *RunsView) Selected() (run models.DAGRun, ok bool) {
 	row, _ := v.GetSelection()
-	if row < 1 || row > len(v.runs) {
+	if row < 1 || row > len(v.runs) || v.missing != "" {
 		return run, false
 	}
 	return v.runs[row-1], true
@@ -108,6 +132,7 @@ func (v *RunsView) SetStateFilter(state string, since time.Time) {
 	v.stateFilter = state
 	v.since = since
 	v.applyFilter()
+	v.settleCursor() // the user changed the list, so its first cursor is no surprise
 	v.render()
 }
 
@@ -116,6 +141,7 @@ func (v *RunsView) ClearFilter() {
 	v.stateFilter = ""
 	v.since = time.Time{}
 	v.applyFilter()
+	v.settleCursor()
 	v.render()
 }
 
@@ -141,18 +167,30 @@ func (v *RunsView) Update(runs []models.DAGRun) {
 	v.render()
 }
 
-// applyFilter picks the runs to show and keeps the cursor on its run. If that run
-// is gone, the cursor stays on the same line.
+// applyFilter picks the runs to show and keeps the cursor on its run. A run can
+// leave the list by itself: a rerun one has no start date until it starts, which
+// may sort it past the end. The cursor then points at nothing, rather than at a
+// neighbour, until the run is back or the user presses a key.
 func (v *RunsView) applyFilter() {
-	selected, had := v.Selected()
-	v.filterRuns()
-	row, col := v.GetSelection()
-	if had {
-		if i := slices.IndexFunc(v.runs, func(r models.DAGRun) bool { return r.RunId == selected.RunId }); i >= 0 {
-			row = i + 1
-		}
+	want := v.missing
+	if run, ok := v.Selected(); ok {
+		want = run.RunId
 	}
-	v.Select(min(max(row, 1), max(len(v.runs), 1)), col)
+	v.filterRuns()
+
+	before, col := v.GetSelection()
+	row := min(max(before, 1), max(len(v.runs), 1))
+	found := slices.IndexFunc(v.runs, func(r models.DAGRun) bool { return r.RunId == want })
+	if found >= 0 {
+		row = found + 1
+	}
+	if row != before { // Select also scrolls to the row, away from what is being read
+		v.Select(row, col)
+	}
+	v.missing = ""
+	if found < 0 && len(v.runs) > 0 {
+		v.missing = want
+	}
 }
 
 func (v *RunsView) filterRuns() {
