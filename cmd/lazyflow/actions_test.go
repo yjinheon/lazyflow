@@ -616,3 +616,41 @@ func TestBackfillRequestRejectsWrongInput(t *testing.T) {
 		}
 	}
 }
+
+func TestAssetsOpensTheRunBefore(t *testing.T) {
+	f := newUIFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/upstreamAssetEvents") {
+			_, _ = w.Write([]byte(`{"asset_events":[{"name":"raw","source_dag_id":"ingest","source_run_id":"i1","source_task_id":"load"}]}`))
+			return
+		}
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+	})
+	opened := ""
+	a := &taskActions{
+		client: f.client, store: f.store, post: f.post, layout: f.layout, logs: &logPane{},
+		open: func(dagId, runId string) { opened = dagId + "/" + runId },
+	}
+	f.store.SetActiveTab("tasks")
+	if a.Assets(); f.layout.IsModalVisible() {
+		t.Fatal("opened without a run")
+	}
+	f.store.SelectDAG("mart")
+	f.store.SelectRun("r1")
+	a.Assets() // the run counts, although no task is under the cursor
+	view, ok := f.app.GetFocus().(*views.AssetTraceView)
+	if !ok {
+		t.Fatalf("focus on %T", f.app.GetFocus())
+	}
+	(<-f.posts)()
+	found := false
+	for row := range view.GetRowCount() {
+		found = found || strings.Contains(view.GetCell(row, 0).Text, "has started")
+	}
+	if !found {
+		t.Error("the bug of Airflow is not explained")
+	}
+	f.press(tcell.KeyEnter, 0)
+	if opened != "ingest/i1" || f.layout.IsModalVisible() {
+		t.Errorf("opened %q, dialog open %v", opened, f.layout.IsModalVisible())
+	}
+}

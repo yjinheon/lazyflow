@@ -29,6 +29,11 @@ Lazyflow is a terminal UI designed to simplify and accelerate interactions with 
   run again, and nothing happens until you press `Enter`.
 - **Why is it waiting** — `w` on a task shows what keeps it from running: upstream
   tasks, a full pool, a paused DAG and so on.
+- **What triggered this run** — `u` shows the runs that led to this one through an
+  asset, and those it triggered in turn. `Enter` jumps to them.
+- **Import errors** — the header counts DAG files Airflow could not load; `E` shows
+  their tracebacks.
+- **Bell** when a run you opened or started ends, even while you look at another DAG.
 - **Logs of every try**, with the Python traceback. `[` and `]` switch tries.
 - **Lineage graph** toggle for the Lineage tab.
 - **DAG actions** — trigger, pause/unpause, and backfill straight from the UI.
@@ -106,6 +111,8 @@ ui:
   # Lookback window for the cluster KPI bar + per-DAG run counts.
   # Go duration (max unit 'h'); 7 days = 168h, 14 days = 336h.
   rollup_window: '168h'
+  # Ring the terminal when a run you opened or started ends.
+  bell: true
 ```
 
 ### Several servers
@@ -195,6 +202,8 @@ These act on the row or cell under the cursor, with focus in the tab.
 | --- | --- |
 | x | Rerun the run (Runs) or task (Tasks, Logs, Monitor failures) after a preview. In the preview, `f` limits it to failed tasks and `d` includes everything downstream |
 | w | Show why the task is not running (Tasks) |
+| u | Show the runs linked to this one by assets, before and after it; Enter jumps there (Runs, Tasks, Logs, Monitor failures) |
+| E | Show the DAG files Airflow could not load |
 | [ / ] | Log of an older / newer try (Tasks, Logs) |
 
 ### Backfill Actions (Backfills tab)

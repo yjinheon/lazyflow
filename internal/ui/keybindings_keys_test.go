@@ -227,6 +227,7 @@ func TestCalendarHidesBackfillActions(t *testing.T) {
 	kb.SetOnBackfillPause(func(int) { calls += "p" })
 	kb.SetOnBackfillUnpause(func(int) { calls += "u" })
 	kb.SetOnPause(func(string) { calls += "P" })
+	kb.SetOnAssets(func() { calls += "A" })
 	s.SelectDAG("etl")
 	s.SelectBackfill(3)
 	press := func(runes string) {
@@ -240,7 +241,7 @@ func TestCalendarHidesBackfillActions(t *testing.T) {
 		t.Fatalf("on the list: %q", calls)
 	}
 	press("gcpu")
-	if !l.Backfills().IsCalendarMode() || !kb.inTabArea() || calls != "cpuP" {
+	if !l.Backfills().IsCalendarMode() || !kb.inTabArea() || calls != "cpuPA" {
 		t.Fatalf("on the calendar: %q", calls)
 	}
 	kb.handle(key(tcell.KeyEsc, 0, tcell.ModNone))

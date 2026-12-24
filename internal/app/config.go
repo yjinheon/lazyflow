@@ -51,6 +51,8 @@ type UIConfig struct {
 	// cluster KPI rollup. Parsed by ParseDuration (Go duration; max unit "h", so
 	// 7 days = "168h").
 	RollupWindow string `yaml:"rollup_window"`
+	// Bell rings the terminal when a run the user opened or started has ended.
+	Bell bool `yaml:"bell"`
 }
 
 type RefreshIntervals struct {
@@ -81,6 +83,7 @@ func DefaultConfig() Config {
 				Pools:  "10s",
 			},
 			RollupWindow: "168h", // 7 days
+			Bell:         true,
 		},
 		Cache: CacheConfig{
 			Enabled:          true,

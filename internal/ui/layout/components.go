@@ -18,6 +18,7 @@ type Header struct {
 	host         string
 	connected    bool
 	dagCount     int
+	importErrors int
 }
 
 func NewHeader() *Header {
@@ -32,6 +33,12 @@ func NewHeader() *Header {
 // SetServer shows which server was chosen and whether it can be changed.
 func (h *Header) SetServer(name string, readOnly bool) {
 	h.server, h.readOnly = name, readOnly
+	h.render()
+}
+
+// SetImportErrors shows how many DAG files Airflow could not load.
+func (h *Header) SetImportErrors(n int) {
+	h.importErrors = n
 	h.render()
 }
 
@@ -60,6 +67,9 @@ func (h *Header) render() {
 	}
 	if h.dagCount > 0 {
 		fmt.Fprintf(&b, " | DAGs: [yellow]%d[-]", h.dagCount)
+	}
+	if h.importErrors > 0 {
+		fmt.Fprintf(&b, " | [red]Import errors: %d[-] [gray]E[-]:show", h.importErrors)
 	}
 	b.WriteString(" | [gray]?[-]:Help [gray]/[-]:Search")
 	h.SetText(b.String())
@@ -428,7 +438,7 @@ func buildHints(tab string, hasDAG bool) (string, int) {
 	case "monitor":
 		keys = append(keys, [2]string{"g", "next view"}, [2]string{"[", "prev"}, [2]string{"]", "next"}, [2]string{"r", "refresh"})
 	case "runs":
-		keys = append(keys, [2]string{"x", "rerun"}, [2]string{"T", "gantt"})
+		keys = append(keys, [2]string{"x", "rerun"}, [2]string{"u", "assets"}, [2]string{"T", "gantt"})
 	case "logs":
 		keys = append(keys, [2]string{"x", "rerun"}, [2]string{"[", "older try"}, [2]string{"]", "newer"})
 	case "tasks":

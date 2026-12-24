@@ -604,7 +604,16 @@ func (c *Client) setAuth(req *http.Request) {
 	}
 }
 
+// StatusError is an answer of Airflow that reports a failure.
+type StatusError struct {
+	Code   int
+	Status string
+	Body   string
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("api error %s: %s", e.Status, e.Body) }
+
 func (c *Client) readError(resp *http.Response) error {
 	body, _ := io.ReadAll(resp.Body)
-	return fmt.Errorf("api error %s: %s", resp.Status, string(body))
+	return &StatusError{Code: resp.StatusCode, Status: resp.Status, Body: string(body)}
 }

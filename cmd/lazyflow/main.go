@@ -10,8 +10,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 	"github.com/yjinheon/lazyflow/internal/api"
 	"github.com/yjinheon/lazyflow/internal/app"
@@ -132,6 +134,19 @@ func main() {
 			return
 		}
 		store.SetHealth(h)
+	}
+	// importErrors is what E shows. UI goroutine only.
+	var importErrors models.ImportErrorCollection
+	fetchImportErrors := func(ctx context.Context) {
+		found, err := client.GetImportErrors(ctx)
+		if err != nil { // some users may not read them
+			log.Printf("[ERROR] GetImportErrors: %v", err)
+			return
+		}
+		dispatcher.Post(func() {
+			importErrors = *found
+			mainLayout.Header().SetImportErrors(found.TotalEntries)
+		})
 	}
 	fetchPools := func(ctx context.Context) {
 		pools, err := client.ListPools(ctx, &api.ListOptions{Limit: 100})
@@ -494,6 +509,31 @@ func main() {
 		})
 	})
 
+	// Runs the user opened or started → tell when they end, wherever the user is.
+	watch := &runWatch{}
+	var ring atomic.Bool
+	tviewApp.SetAfterDrawFunc(func(screen tcell.Screen) {
+		if ring.Swap(false) {
+			_ = screen.Beep()
+		}
+	})
+	reportFinished := func(runs []models.DAGRun) {
+		for _, r := range watch.Finished(runs) {
+			ring.Store(cfg.UI.Bell)
+			color := "green"
+			if r.State == "failed" {
+				color = "red"
+			}
+			mainLayout.StatusBar().SetStatus(fmt.Sprintf("[%s]%s ended: %s[-]  %s", color, r.DagId, r.State, tview.Escape(r.RunId)))
+		}
+	}
+	store.Subscribe(state.EventRecentRunsUpdated, func(_ any) {
+		dispatcher.Post(func() {
+			recent, _ := store.GetRecentRuns()
+			reportFinished(recent)
+		})
+	})
+
 	// DAG runs updated → refresh runs view
 	store.Subscribe(state.EventDAGRunsUpdated, func(updated any) {
 		dispatcher.Post(func() {
@@ -503,6 +543,7 @@ func main() {
 			}
 			runs := store.GetDAGRuns(dagId)
 			mainLayout.Runs().Update(runs)
+			reportFinished(runs)
 			spark := views.RunSparkline(runs, 10)
 			mainLayout.DagInfo().UpdateRecentRuns(spark)
 		})
@@ -665,6 +706,7 @@ func main() {
 		defer debugutil.Tag("FZ-evt", "Runs.OnSelected END runId=%s", runId)
 		store.SelectRun(runId)
 		dagId := store.SelectedDAG()
+		watch.Opened(selectedRun(store))
 
 		mainLayout.Tasks().SetGridMode(false)
 		logs.Close("Select a task to view logs")
@@ -752,7 +794,12 @@ func main() {
 		mainLayout.Execution().SetLogMessage("Loading logs...")
 	})
 	actions := &taskActions{
-		client: client, store: store, post: dispatcher.Post, layout: mainLayout, logs: logs,
+		client: client, store: store, post: dispatcher.Post, layout: mainLayout, logs: logs, watch: watch,
+		open: func(dagId, runId string) {
+			if openDAG(dagId) {
+				openRun(runId, nil)
+			}
+		},
 		refresh: func(dagId, runId string) {
 			ctx := context.Background()
 			go fetchRuns(ctx, dagId)
@@ -824,11 +871,12 @@ func main() {
 						body["conf"] = conf
 					}
 				}
-				_, err := client.TriggerDAGRun(ctx, dagId, body)
+				run, err := client.TriggerDAGRun(ctx, dagId, body)
 				dispatcher.Post(func() {
 					if err != nil {
 						mainLayout.StatusBar().SetError(fmt.Sprintf("Trigger failed: %v", err))
 					} else {
+						watch.Started(*run)
 						mainLayout.StatusBar().SetStatus(fmt.Sprintf("[green]DAG %s triggered[-]", dagId))
 					}
 				})
@@ -958,12 +1006,16 @@ func main() {
 	kb.SetOnLogTry(logs.SwitchTry)
 	kb.SetOnRerun(actions.Rerun)
 	kb.SetOnWhy(actions.Why)
+	kb.SetOnAssets(actions.Assets)
+	kb.SetOnImportErrors(func() {
+		mainLayout.ShowLongText(" Import errors ", views.DescribeImportErrors(importErrors.ImportErrors, importErrors.TotalEntries))
+	})
 
 	kb.SetOnRefresh(func() {
 		runWindow.Reset()
 		runHistory.Reset()
 		ctx := context.Background()
-		for _, fetch := range []func(context.Context){fetchDAGs, fetchRollup, fetchHealth, fetchPools} {
+		for _, fetch := range []func(context.Context){fetchDAGs, fetchRollup, fetchHealth, fetchPools, fetchImportErrors} {
 			go fetch(ctx)
 		}
 		dagId, runId := store.SelectedDAG(), store.SelectedRun()
@@ -990,6 +1042,7 @@ func main() {
 	poller.Fixed(dagInterval, true, fetchRollup)
 	poller.Fixed(healthInterval, true, fetchHealth)
 	poller.Fixed(poolsInterval, true, fetchPools)
+	poller.Fixed(30*time.Second, true, fetchImportErrors)
 
 	// Dynamic: Runs (restart on DAG selection)
 	store.Subscribe(state.EventDAGSelected, func(_ any) {
@@ -1106,8 +1159,11 @@ func windowLabel(d time.Duration) string {
 }
 
 func selectedRun(store *state.Store) models.DAGRun {
-	dagId := store.SelectedDAG()
-	runId := store.SelectedRun()
+	return knownRun(store, store.SelectedDAG(), store.SelectedRun())
+}
+
+// knownRun returns what is known about a run, which may be no more than its name.
+func knownRun(store *state.Store, dagId, runId string) models.DAGRun {
 	// A run opened from another screen may be older than the DAG's own list.
 	recent, _ := store.GetRecentRuns()
 	for _, r := range slices.Concat(store.GetDAGRuns(dagId), recent) {

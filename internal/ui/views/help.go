@@ -55,6 +55,8 @@ func (v *HelpView) render() {
 	row = v.addSection(row+1, "Task Actions")
 	row = v.addBinding(row, "x", "Rerun the run or task under the cursor; lists what will run and asks first")
 	row = v.addBinding(row, "w", "Why the task under the cursor is not running (Tasks)")
+	row = v.addBinding(row, "u", "Runs that triggered the one under the cursor through an asset, and those it triggered")
+	row = v.addBinding(row, "E", "DAG files Airflow could not load, with their tracebacks")
 	row = v.addBinding(row, "[ / ]", "Log of an older / newer try (Tasks, Logs)")
 
 	row = v.addSection(row+1, "Modal Actions")

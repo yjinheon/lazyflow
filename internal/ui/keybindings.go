@@ -56,6 +56,8 @@ type KeyBindings struct {
 	onMonitorPage     func()
 	onRerun           func()
 	onWhy             func()
+	onAssets          func()
+	onImportErrors    func()
 	onLogTry          func(delta int)
 	onCalendar        func()
 	onCalendarTurn    func(delta int)
@@ -79,6 +81,8 @@ func (kb *KeyBindings) SetOnGridOpened(fn func())         { kb.onGridOpened = fn
 func (kb *KeyBindings) SetOnMonitorPage(fn func())        { kb.onMonitorPage = fn }
 func (kb *KeyBindings) SetOnRerun(fn func())              { kb.onRerun = fn }
 func (kb *KeyBindings) SetOnWhy(fn func())                { kb.onWhy = fn }
+func (kb *KeyBindings) SetOnAssets(fn func())             { kb.onAssets = fn }
+func (kb *KeyBindings) SetOnImportErrors(fn func())       { kb.onImportErrors = fn }
 func (kb *KeyBindings) SetOnLogTry(fn func(int))          { kb.onLogTry = fn }
 func (kb *KeyBindings) SetOnCalendar(fn func())           { kb.onCalendar = fn }
 func (kb *KeyBindings) SetOnCalendarTurn(fn func(int))    { kb.onCalendarTurn = fn }
@@ -307,6 +311,14 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 			if id := kb.store.SelectedBackfill(); id > 0 && kb.onBackfillUnpause != nil {
 				kb.onBackfillUnpause(id)
 			}
+			return nil
+		}
+		// Elsewhere u is for the runs upstream, linked by assets.
+		if !kb.inTabArea() {
+			return event
+		}
+		if kb.onAssets != nil {
+			kb.onAssets()
 		}
 		return nil
 
@@ -350,6 +362,12 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 	// Search
 	case '/':
 		kb.layout.ShowSearch()
+		return nil
+
+	case 'E':
+		if kb.onImportErrors != nil {
+			kb.onImportErrors()
+		}
 		return nil
 
 	// Help
