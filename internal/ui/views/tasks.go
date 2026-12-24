@@ -10,39 +10,34 @@ import (
 )
 
 // TasksView is the tasks tab. It shows the DAG's task definitions when no run
-// is selected, the run dashboard once one is, and the Gantt chart under `g`.
+// is selected and the run dashboard once one is.
 type TasksView struct {
 	*tview.Pages
 
 	table *tview.Table
-	gantt *GanttView
 	run   *ExecutionView
 
 	taskDefinitions []models.Task
 	activeTaskId    string
 	hasRun          bool
-	ganttMode       bool
 	onSelected      func(taskId string)
 }
 
 const (
-	tasksPageDefs  = "definitions"
-	tasksPageRun   = "run"
-	tasksPageGantt = "gantt"
+	tasksPageDefs = "definitions"
+	tasksPageRun  = "run"
 )
 
 func NewTasksView() *TasksView {
 	v := &TasksView{
 		Pages: tview.NewPages(),
 		table: tview.NewTable(),
-		gantt: NewGanttView(),
 		run:   NewExecutionView(),
 	}
 	v.setupTable()
 	v.run.SetOnTaskSelected(v.selectTask)
 	v.AddPage(tasksPageDefs, v.table, true, true)
 	v.AddPage(tasksPageRun, v.run.Root(), true, false)
-	v.AddPage(tasksPageGantt, v.gantt, true, false)
 	return v
 }
 
@@ -108,20 +103,17 @@ func (v *TasksView) SetOnSelected(handler func(taskId string)) {
 
 // showActive brings the page matching the current mode to the front.
 func (v *TasksView) showActive() {
-	switch {
-	case v.ganttMode:
-		v.SwitchToPage(tasksPageGantt)
-	case v.hasRun:
+	if v.hasRun {
 		v.SwitchToPage(tasksPageRun)
-	default:
-		v.SwitchToPage(tasksPageDefs)
+		return
 	}
+	v.SwitchToPage(tasksPageDefs)
 }
 
 // UpdateRun renders the run dashboard for the selected run.
-func (v *TasksView) UpdateRun(run models.DAGRun, tis []models.TaskInstance, defs []models.Task, onCritical map[string]bool) {
-	v.hasRun = run.RunId != ""
-	v.run.UpdateRun(run, tis, defs, onCritical)
+func (v *TasksView) UpdateRun(data RunData) {
+	v.hasRun = data.Run.RunId != ""
+	v.run.UpdateRun(data)
 	v.showActive()
 }
 
@@ -165,17 +157,6 @@ func (v *TasksView) UpdateDefinitions(dagId string, tasks []models.Task) {
 			SetTextColor(t.PrimaryText).SetBackgroundColor(bg))
 	}
 	v.showActive()
-}
-
-// SetGanttMode switches which child page is visible.
-func (v *TasksView) SetGanttMode(on bool) {
-	v.ganttMode = on
-	v.showActive()
-}
-
-// UpdateGantt forwards a fresh render to the embedded GanttView.
-func (v *TasksView) UpdateGantt(runId string, tis []models.TaskInstance, onCritical map[string]bool) {
-	v.gantt.Update(runId, tis, onCritical)
 }
 
 // Run exposes the run dashboard so callers can push logs into its preview pane.

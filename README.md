@@ -10,13 +10,16 @@ Lazyflow is a terminal UI designed to simplify and accelerate interactions with 
   (Active / Paused / Running / Success / Failed) over a configurable rollup window.
 - **DAG list** with live filtering (active / all / failed) and search.
 - **Drill-down navigation** — DAG → run → task → logs. Picking a run turns the
-  Tasks tab into a live run dashboard (summary, task list, detail, log preview,
-  DAG graph, Gantt); `Esc` walks back up.
+  Tasks tab into a live run dashboard: tasks in dependency order with a duration
+  bar and a comparison to their usual time, plus detail, DAG graph and log.
+  `Esc` walks back up.
 - **Ten tabs**: Runs, Tasks, Logs, Code, Lineage, Monitor, Backfills,
   Connections, Variables, Config — plus a Help keymap page.
 - **Syntax highlighting** for DAG source, and colour-coded task logs
   (level, timestamp, logger, plus Rich markup printed by your DAGs).
-- **Gantt & lineage graph** toggles for the Tasks and Lineage tabs.
+- **DAG run gantt** — press `T` for a full-screen timeline of every DAG's runs over
+  6h, 24h or 7d.
+- **Lineage graph** toggle for the Lineage tab.
 - **DAG actions** — trigger, pause/unpause, and backfill straight from the UI.
 - **Backfill management** — pause, unpause, and cancel running backfills.
 - **Cluster / pool panel** with a compact-vs-table view toggle.
@@ -120,7 +123,8 @@ Number keys work anywhere, including inside a run drill-down.
 | 9 | Variables |
 | 0 | Config |
 | B | Backfills (alias) |
-| g | Toggle Tasks gantt / Lineage graph |
+| g | Toggle Lineage graph |
+| T | DAG run gantt, full screen (`[` / `]` window, Enter opens the DAG's runs, Esc closes) |
 | Shift+← / Shift+→ | Previous / next tab |
 | < / > | Previous / next tab (for terminals that swallow Shift+arrows) |
 
@@ -132,7 +136,7 @@ Bare arrow keys belong to the focused widget, so only Shift+arrow cycles tabs.
 | --- | --- |
 | j / k · ↑ / ↓ | Move up / down |
 | h / l · ← / → | Scroll columns left / right |
-| g / G | Jump to top / bottom (outside the Tasks and Lineage tabs) |
+| g / G | Jump to top / bottom (outside the Lineage tab) |
 | PgUp / PgDn | Page up / down |
 | Enter | Select / drill down |
 

@@ -22,11 +22,12 @@ const (
 	EventBackfillsUpdated     = "backfills_updated"
 	EventBackfillSelected     = "backfill_selected"
 	EventBackfillsActioned    = "backfills_actioned"
-	EventGanttModeChanged     = "tasks_gantt_mode"
 	EventLineageUpdated       = "lineage_updated"
 	EventCriticalPathChanged  = "critical_path_changed"
 	EventPoolsUpdated         = "pools_updated"
 	EventDAGStateRollupUpdated = "dag_state_rollup_updated"
+	EventRecentRunsUpdated    = "recent_runs_updated"
+	EventTaskAveragesChanged  = "task_averages_changed"
 )
 
 type Store struct {
@@ -40,10 +41,12 @@ type Store struct {
 	tasks            map[string][]models.Task // dagId → lineage
 	backfills        map[string][]models.Backfill
 	selectedBackfill int
-	ganttMode        bool
 	criticalPath     map[string]bool
 	pools            []models.Pool
 	dagStateRollup   map[string]string // dagId -> latest run state (cluster-wide)
+	recentRuns       []models.DAGRun   // every DAG's runs in the rollup window
+	recentTruncated  bool
+	taskAverages     map[string]time.Duration // selected DAG: task_id -> usual duration
 
 	// Selection state
 	selectedDAG  string
@@ -297,7 +300,7 @@ func (s *Store) NeedsRefresh(key string) bool {
 // ---------- Tasks (lineage) ----------
 
 // tasks cache (DAG-level lineage). Keyed by dag_id.
-// Used by critical-path computation in the Gantt view.
+// Used by the critical-path computation.
 
 func (s *Store) SetTasks(dagId string, tasks []models.Task) {
 	s.mu.Lock()
@@ -352,23 +355,43 @@ func (s *Store) SelectedBackfill() int {
 	return s.selectedBackfill
 }
 
-// ---------- Gantt mode ----------
+// ---------- Recent runs ----------
 
-func (s *Store) SetGanttMode(on bool) {
+// SetRecentRuns replaces the cluster-wide runs of the rollup window. truncated
+// marks them as incomplete.
+func (s *Store) SetRecentRuns(runs []models.DAGRun, truncated bool) {
 	s.mu.Lock()
-	changed := s.ganttMode != on
-	s.ganttMode = on
+	s.recentRuns, s.recentTruncated = runs, truncated
+	s.mu.Unlock()
+
+	s.notify(EventRecentRunsUpdated, nil)
+}
+
+func (s *Store) GetRecentRuns() (runs []models.DAGRun, truncated bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]models.DAGRun(nil), s.recentRuns...), s.recentTruncated
+}
+
+// ---------- Task averages ----------
+
+// SetTaskAverages replaces the selected DAG's usual task durations and notifies
+// only when they changed.
+func (s *Store) SetTaskAverages(avg map[string]time.Duration) {
+	s.mu.Lock()
+	changed := !maps.Equal(s.taskAverages, avg)
+	s.taskAverages = avg
 	s.mu.Unlock()
 
 	if changed {
-		s.notify(EventGanttModeChanged, on)
+		s.notify(EventTaskAveragesChanged, nil)
 	}
 }
 
-func (s *Store) GanttMode() bool {
+func (s *Store) GetTaskAverages() map[string]time.Duration {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.ganttMode
+	return maps.Clone(s.taskAverages)
 }
 
 // ---------- Critical path ----------

@@ -35,7 +35,7 @@ func (v *HelpView) render() {
 	row = v.addBinding(row, "h / l  ·  ← / →", "Scroll columns left / right")
 	row = v.addBinding(row, "g / G", "Jump to top / bottom")
 	row = v.addBinding(row, "PgUp / PgDn", "Page up / down")
-	row = v.addBinding(row, "Enter", "Select / drill down (DAG → runs → tasks → logs)")
+	row = v.addBinding(row, "Enter", "Select / drill down (DAG → runs → tasks → logs); show or hide a TaskGroup")
 	row = v.addBinding(row, "Esc", "Back up one level (logs → tasks → runs), else focus DAG list")
 
 	row = v.addSection(row+1, "Tabs")
@@ -43,7 +43,8 @@ func (v *HelpView) render() {
 	row = v.addBinding(row, "8 / 9 / 0", "Global tabs: connections, variables, config")
 	row = v.addBinding(row, "< / >  ·  Shift+← / →", "Previous / next tab")
 	row = v.addBinding(row, "B", "Backfills")
-	row = v.addBinding(row, "g", "Toggle gantt (Tasks) or graph (Lineage)")
+	row = v.addBinding(row, "g", "Toggle graph (Lineage)")
+	row = v.addBinding(row, "T", "DAG run gantt, full screen: [ / ] window, Enter opens the DAG's runs, Esc closes")
 	row = v.addBinding(row, "?", "Open this keymap page")
 
 	row = v.addSection(row+1, "DAG Actions")

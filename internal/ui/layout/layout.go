@@ -48,6 +48,10 @@ type MainLayout struct {
 	modalOpen       bool
 	searchOpen      bool
 
+	ganttView   *views.RunGanttView
+	ganttOpen   bool
+	ganttReturn tview.Primitive // focus to restore when the gantt closes
+
 	tabContent *tview.Pages
 }
 
@@ -73,6 +77,7 @@ func NewMainLayout(app *tview.Application) *MainLayout {
 		lineageView:     views.NewLineageView(),
 		backfillsView:   views.NewBackfillsView(),
 		helpView:        views.NewHelpView(),
+		ganttView:       views.NewRunGanttView(),
 
 		tabContent: tview.NewPages(),
 	}
@@ -162,6 +167,29 @@ func (m *MainLayout) HideSearch() {
 // IsSearchVisible reports whether the search overlay is currently open.
 func (m *MainLayout) IsSearchVisible() bool { return m.searchOpen }
 
+// ShowGantt opens the full-screen DAG run gantt.
+func (m *MainLayout) ShowGantt() {
+	m.ganttReturn = m.app.GetFocus()
+	m.ganttOpen = true
+	m.app.SetRoot(m.ganttView, true)
+	m.app.SetFocus(m.ganttView)
+}
+
+// HideGantt returns to the main layout and the panel the gantt was opened from.
+func (m *MainLayout) HideGantt() {
+	if !m.ganttOpen {
+		return
+	}
+	m.ganttOpen = false
+	m.app.SetRoot(m.root, true)
+	if m.ganttReturn != nil {
+		m.app.SetFocus(m.ganttReturn)
+	}
+}
+
+// IsGanttVisible reports whether the full-screen gantt is open.
+func (m *MainLayout) IsGanttVisible() bool { return m.ganttOpen }
+
 func centerPrimitive(p tview.Primitive, width, height int) tview.Primitive {
 	return tview.NewFlex().
 		AddItem(nil, 0, 1, false).
@@ -219,6 +247,7 @@ func (m *MainLayout) Monitor() *views.MonitorView         { return m.monitorView
 func (m *MainLayout) Lineage() *views.LineageView         { return m.lineageView }
 func (m *MainLayout) Backfills() *views.BackfillsView     { return m.backfillsView }
 func (m *MainLayout) Help() *views.HelpView               { return m.helpView }
+func (m *MainLayout) Gantt() *views.RunGanttView          { return m.ganttView }
 func (m *MainLayout) Execution() *views.ExecutionView     { return m.tasksView.Run() }
 func (m *MainLayout) StatusBar() *StatusBar               { return m.statusBar }
 func (m *MainLayout) Header() *Header                     { return m.header }

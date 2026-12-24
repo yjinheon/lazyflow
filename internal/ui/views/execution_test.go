@@ -51,7 +51,7 @@ func TestUpdateRunPreservesSelection(t *testing.T) {
 	}
 
 	// First load selects the first row.
-	v.UpdateRun(run, tis, nil, nil)
+	v.UpdateRun(RunData{Run: run, Instances: tis})
 	if r, _ := v.taskList.GetSelection(); r != 1 {
 		t.Fatalf("initial selection row = %d, want 1", r)
 	}
@@ -60,7 +60,7 @@ func TestUpdateRunPreservesSelection(t *testing.T) {
 	v.taskList.Select(3, 0)
 
 	// A poll refresh of the same run must keep the user on task "c".
-	v.UpdateRun(run, tis, nil, nil)
+	v.UpdateRun(RunData{Run: run, Instances: tis})
 	if r, _ := v.taskList.GetSelection(); r != 3 {
 		t.Errorf("selection after refresh = %d, want 3 (preserved)", r)
 	}
@@ -71,13 +71,13 @@ func TestUpdateRunPreservesSelection(t *testing.T) {
 		{TaskId: "a", State: "success"},
 		{TaskId: "b", State: "running"},
 	}
-	v.UpdateRun(run, reordered, nil, nil)
+	v.UpdateRun(RunData{Run: run, Instances: reordered})
 	if r, _ := v.taskList.GetSelection(); r != 1 {
 		t.Errorf("selection after reorder = %d, want 1 (follows TaskId 'c')", r)
 	}
 
 	// Switching to a different run resets to the first row.
-	v.UpdateRun(models.DAGRun{RunId: "run-2"}, tis, nil, nil)
+	v.UpdateRun(RunData{Run: models.DAGRun{RunId: "run-2"}, Instances: tis})
 	if r, _ := v.taskList.GetSelection(); r != 1 {
 		t.Errorf("selection after run change = %d, want 1 (reset)", r)
 	}
