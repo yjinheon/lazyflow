@@ -28,7 +28,7 @@ func (f *fakeAirflow) list(_ context.Context, o *api.ListOptions) (*models.DAGRu
 	}
 	var match []models.DAGRun
 	for _, r := range f.runs {
-		if !r.RunAfter.Before(o.RunAfterGte) && !r.StartDate.Before(o.StartDateGte) && !f.updated[r.RunId].Before(o.UpdatedAtGte) {
+		if (o.State == "" || r.State == o.State) && !r.RunAfter.Before(o.RunAfterGte) && !r.StartDate.Before(o.StartDateGte) && !f.updated[r.RunId].Before(o.UpdatedAtGte) {
 			match = append(match, r)
 		}
 	}
@@ -57,7 +57,7 @@ func TestRunWindowSync(t *testing.T) {
 	w := NewRunWindow(f.list, 24*time.Hour)
 
 	got, err := w.Sync(context.Background(), now)
-	if err != nil || len(got.Runs) != 250 || got.Truncated || f.calls != 4 { // three pages due, one empty page started
+	if err != nil || len(got.Runs) != 250 || got.Truncated || f.calls != 5 { // three pages due, then nothing started or running
 		t.Fatalf("full load: runs=%d truncated=%v calls=%d err=%v", len(got.Runs), got.Truncated, f.calls, err)
 	}
 
@@ -65,7 +65,7 @@ func TestRunWindowSync(t *testing.T) {
 	f.runs[0].State = "failed"
 	f.updated["r0"] = now.Add(5 * time.Second)
 	got, err = w.Sync(context.Background(), now.Add(10*time.Second))
-	if err != nil || len(got.Runs) != 250 || countFailed(got.Runs) != 1 || len(got.Changed) != 1 || f.calls != 5 {
+	if err != nil || len(got.Runs) != 250 || countFailed(got.Runs) != 1 || len(got.Changed) != 1 || f.calls != 6 {
 		t.Fatalf("incremental: runs=%d failed=%d changed=%d calls=%d err=%v",
 			len(got.Runs), countFailed(got.Runs), len(got.Changed), f.calls, err)
 	}
@@ -196,5 +196,17 @@ func TestRunWindowDropsDeletedRunsEventually(t *testing.T) {
 	f.runs = nil
 	if got, _ := w.Sync(context.Background(), now.Add(runReloadEvery)); len(got.Runs) != 0 {
 		t.Fatal("a deleted run survived the periodic reload")
+	}
+}
+
+func TestRunWindowReloadKeepsRunOlderThanIt(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-3 * time.Hour)
+	f := &fakeAirflow{runs: []models.DAGRun{{DagId: "etl", RunId: "long", State: "running", RunAfter: old, StartDate: old}}, updated: map[string]time.Time{}}
+	w := NewRunWindow(f.list, time.Hour)
+	for _, at := range []time.Duration{0, 5 * time.Second, runReloadEvery} {
+		if got, _ := w.Sync(context.Background(), now.Add(at)); len(got.Runs) != 1 {
+			t.Fatalf("at +%s the running run is missing", at)
+		}
 	}
 }

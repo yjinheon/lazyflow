@@ -85,15 +85,61 @@ func TestRunGridCursorAndEnter(t *testing.T) {
 	}
 }
 
+func TestRunGridCursorStopsAtEdges(t *testing.T) {
+	v := NewRunGridView()
+	v.Update(gridFixture())
+	v.SetRect(0, 0, 80, 20)
+	first, last := gridFirstRun, gridFirstRun+2
+	for _, c := range []struct {
+		key      tcell.Key
+		r        rune
+		from, to [2]int
+	}{
+		{tcell.KeyUp, 0, [2]int{1, last}, [2]int{1, last}},
+		{tcell.KeyRune, 'k', [2]int{1, last}, [2]int{1, last}},
+		{tcell.KeyUp, 0, [2]int{2, last}, [2]int{1, last}},
+		{tcell.KeyPgUp, 0, [2]int{2, last}, [2]int{1, last}},
+		{tcell.KeyLeft, 0, [2]int{2, first}, [2]int{2, first}},
+		{tcell.KeyRight, 0, [2]int{1, last}, [2]int{1, last}},
+		{tcell.KeyRune, 'h', [2]int{2, last}, [2]int{2, last - 1}},
+		{tcell.KeyDown, 0, [2]int{2, last}, [2]int{2, last}},
+	} {
+		v.table.Select(c.from[0], c.from[1])
+		v.table.InputHandler()(tcell.NewEventKey(c.key, c.r, tcell.ModNone), nil)
+		if row, col := v.table.GetSelection(); [2]int{row, col} != c.to {
+			t.Errorf("key %v %q from %v went to (%d,%d), want %v", c.key, c.r, c.from, row, col, c.to)
+		}
+	}
+}
+
+func TestRunGridTellsNotLoadedFromNotRun(t *testing.T) {
+	v := NewRunGridView()
+	data := gridFixture()
+	delete(data.Instances, "r1")
+	v.Update(data)
+	if got := gridRow(v, 2); got != "load|1/3|·|?|✗|" {
+		t.Errorf("load row=%q", got)
+	}
+}
+
 func TestLatestRuns(t *testing.T) {
 	t0 := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
-	runs := []models.DAGRun{{RunId: "queued", RunAfter: t0}}
+	runs := []models.DAGRun{{DagId: "etl", RunId: "queued", RunAfter: t0}}
 	for i := range 30 {
-		runs = append(runs, models.DAGRun{RunId: fmt.Sprint(i), StartDate: t0.Add(-time.Duration(i) * time.Hour)})
+		runs = append(runs, models.DAGRun{DagId: "etl", RunId: fmt.Sprint(i), StartDate: t0.Add(-time.Duration(i) * time.Hour)})
 	}
-	got := LatestRuns(runs)
+	got := LatestRuns("etl", runs, runs, []models.DAGRun{{DagId: "other", RunId: "x", StartDate: t0}})
 	if len(got) != GridRuns || got[len(got)-1].RunId != "queued" || got[len(got)-2].RunId != "0" || got[0].RunId != "18" {
 		t.Fatalf("got %d runs, first %q, last %q", len(got), got[0].RunId, got[len(got)-1].RunId)
+	}
+
+	// A backfill queues 40 runs at once: the history must stay visible.
+	for i := range 40 {
+		runs = append(runs, models.DAGRun{DagId: "etl", RunId: fmt.Sprint("bf", i), RunAfter: t0.AddDate(0, 0, -i)})
+	}
+	got = LatestRuns("etl", runs)
+	if len(got) != GridRuns || got[GridRuns-gridMaxWaiting-1].RunId != "0" || got[GridRuns-gridMaxWaiting].RunId != "bf39" {
+		t.Fatalf("queued runs took over the grid: %+v", got)
 	}
 }
 

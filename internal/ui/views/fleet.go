@@ -48,6 +48,7 @@ func NewFleetView() *FleetView {
 			v.onSelected(v.rows[row-1].DagId)
 		}
 	})
+	keepFirstColumn(v.table)
 	v.AddItem(v.header, 2, 0, false).AddItem(v.table, 0, 1, true)
 	return v
 }
@@ -122,7 +123,7 @@ func (v *FleetView) render(now time.Time) {
 		}
 		rate, rateColor := "-", th.MutedText
 		if share, ok := r.SuccessRate(); ok {
-			rate, rateColor = percent(share), rateTone(share)
+			rate, rateColor = fmt.Sprintf("%d%%", metrics.SuccessPercent(r.Success, r.Failed)), rateTone(share)
 		}
 		last, lastColor := lastRunText(r, now)
 		for col, cell := range []*tview.TableCell{
@@ -156,7 +157,7 @@ func (v *FleetView) renderHeader() {
 	}
 	rate := "-"
 	if success+failed > 0 {
-		rate = percent(float64(success) / float64(success+failed))
+		rate = fmt.Sprintf("%d%%", metrics.SuccessPercent(success, failed))
 	}
 	slow := "[gray]0[-]"
 	if slowNow > 0 {
@@ -180,9 +181,6 @@ func (v *FleetView) renderHeader() {
 	}
 	v.header.SetText(text)
 }
-
-// percent never rounds a failure away: 100% means every run succeeded.
-func percent(share float64) string { return fmt.Sprintf("%d%%", int(share*100)) }
 
 func rateTone(share float64) tcell.Color {
 	th := theme.ActiveTheme()

@@ -66,17 +66,20 @@ func (w *RunWindow) Sync(ctx context.Context, now time.Time) (RunSync, error) {
 	var err error
 	incomplete := false
 	if full {
-		// A backfill run is due in the past but starts now, and a queued run is
-		// due but has no start yet, so neither filter alone covers the window.
-		var due, started []models.DAGRun
-		var dueCut, startedCut bool
-		if due, dueCut, err = w.list(ctx, api.ListOptions{OrderBy: "-run_after", RunAfterGte: since}); err != nil {
-			return RunSync{}, err
+		// A backfill run is due in the past but starts now, a queued run is due but
+		// has no start yet, and a running one may be older than the window, so no
+		// single filter covers it.
+		for _, opts := range []api.ListOptions{
+			{OrderBy: "-run_after", RunAfterGte: since},
+			{OrderBy: "-start_date", StartDateGte: since},
+			{OrderBy: "-start_date", State: "running"},
+		} {
+			runs, cut, err := w.list(ctx, opts)
+			if err != nil {
+				return RunSync{}, err
+			}
+			changed, incomplete = append(changed, runs...), incomplete || cut
 		}
-		if started, startedCut, err = w.list(ctx, api.ListOptions{OrderBy: "-start_date", StartDateGte: since}); err != nil {
-			return RunSync{}, err
-		}
-		changed, incomplete = append(due, started...), dueCut || startedCut
 		w.runs = make(map[[2]string]models.DAGRun, len(changed))
 		w.truncated = incomplete
 		w.lastFull = now

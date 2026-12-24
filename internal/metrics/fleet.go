@@ -30,6 +30,10 @@ type FleetRow struct {
 	LastRatio float64
 }
 
+// SuccessPercent is SuccessRate in whole percent. It rounds down, so 100 means
+// that every finished run succeeded.
+func SuccessPercent(success, failed int) int { return 100 * success / (success + failed) }
+
 // SuccessRate is the share of finished runs that succeeded. ok is false when no
 // run has finished.
 func (r FleetRow) SuccessRate() (rate float64, ok bool) {

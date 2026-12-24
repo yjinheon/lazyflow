@@ -77,3 +77,11 @@ func TestFleet(t *testing.T) {
 		t.Errorf("idle=%+v, want no data", byID["idle"])
 	}
 }
+
+func TestSuccessPercent(t *testing.T) {
+	for _, c := range []struct{ success, failed, want int }{{29, 21, 58}, {57, 43, 57}, {999, 1, 99}, {5, 0, 100}} {
+		if got := SuccessPercent(c.success, c.failed); got != c.want {
+			t.Errorf("%d of %d = %d%%, want %d%%", c.success, c.success+c.failed, got, c.want)
+		}
+	}
+}

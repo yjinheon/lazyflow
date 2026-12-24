@@ -298,25 +298,28 @@ func main() {
 
 	// ----- Grid (tasks tab): task states over the DAG's recent runs -----
 	runHistory := app.NewRunHistory(client.ListRunTaskInstances)
+	var gridJob app.KeyedJob
 
 	refreshGrid := func() {
 		dispatcher.Post(func() {
 			dagId := store.SelectedDAG()
-			grid := mainLayout.Tasks().Grid()
 			if !mainLayout.Tasks().IsGridMode() || store.ActiveTab() != "tasks" || dagId == "" {
 				return
 			}
-			all := store.GetDAGRuns(dagId)
-			if len(all) == 0 {
+			// The DAG's own list holds 50 runs, which a large backfill can fill with
+			// runs that have not started. The recent runs still have the history.
+			recent, _ := store.GetRecentRuns()
+			runs := views.LatestRuns(dagId, store.GetDAGRuns(dagId), recent)
+			if len(runs) == 0 {
 				return // not loaded yet, or the DAG never ran: see the subscriber below
 			}
-			runs := views.LatestRuns(all)
-			go func() {
-				byRun, partial, err := runHistory.Load(context.Background(), dagId, runs)
-				if err == nil {
-					for runId, tis := range byRun {
-						bfCache.PutTaskInstances(dagId, runId, tis)
-					}
+			gridJob.Go(dagId, func(ctx context.Context) {
+				loaded, err := runHistory.Load(ctx, dagId, runs, time.Now())
+				if ctx.Err() != nil {
+					return // another DAG took over
+				}
+				for _, runId := range loaded.Fetched {
+					bfCache.PutTaskInstances(dagId, runId, loaded.Instances[runId])
 				}
 				dispatcher.Post(func() {
 					if store.SelectedDAG() != dagId {
@@ -327,11 +330,12 @@ func main() {
 						mainLayout.StatusBar().SetError("grid: " + err.Error())
 						return
 					}
-					grid.Update(views.GridData{
-						DagId: dagId, Runs: runs, Instances: byRun, Defs: store.GetTasks(dagId), Partial: partial,
+					mainLayout.Tasks().Grid().Update(views.GridData{
+						DagId: dagId, Runs: runs, Instances: loaded.Instances,
+						Defs: store.GetTasks(dagId), Partial: loaded.Partial,
 					})
 				})
-			}()
+			})
 		})
 	}
 	store.Subscribe(state.EventDAGRunsUpdated, func(dagId any) {
@@ -564,7 +568,8 @@ func main() {
 	})
 
 	// Run selected -> drill down to the tasks tab (run dashboard) and fetch task instances.
-	openRun := func(runId string) {
+	// onLoaded, if any, runs on the UI goroutine once the instances have arrived.
+	openRun := func(runId string, onLoaded func()) {
 		debugutil.Tag("FZ-evt", "Runs.OnSelected START runId=%s", runId)
 		defer debugutil.Tag("FZ-evt", "Runs.OnSelected END runId=%s", runId)
 		store.SelectRun(runId)
@@ -580,7 +585,12 @@ func main() {
 		store.SetActiveTab("tasks")
 		tviewApp.SetFocus(mainLayout.ActiveTabPrimitive())
 
-		go fetchTaskInstances(context.Background(), dagId, runId)
+		go func() {
+			fetchTaskInstances(context.Background(), dagId, runId)
+			if onLoaded != nil {
+				dispatcher.Post(onLoaded)
+			}
+		}()
 		go loadTaskHistory(context.Background(), dagId)
 		if len(store.GetTasks(dagId)) == 0 {
 			go func() {
@@ -594,7 +604,7 @@ func main() {
 			}()
 		}
 	}
-	mainLayout.Runs().SetOnSelected(openRun)
+	mainLayout.Runs().SetOnSelected(func(runId string) { openRun(runId, nil) })
 
 	// Task selected (definitions table or run dashboard) → load logs into both
 	// the dashboard preview pane and the logs tab, and tail while it runs.
@@ -646,13 +656,20 @@ func main() {
 	mainLayout.Tasks().Grid().SetOnSelected(func(runId, taskId string) {
 		dagId := store.SelectedDAG()
 		tis := mainLayout.Tasks().Grid().InstancesOf(runId)
-		if len(store.GetTaskInstances(dagId, runId)) == 0 {
-			store.SetTaskInstances(dagId, runId, tis) // the log request needs the try number
+		if len(tis) > 0 {
+			store.SetTaskInstances(dagId, runId, tis) // shown until the fresh ones arrive
 		}
-		openRun(runId)
-		if _, ran := models.PickInstance(tis, taskId); ran {
+		_, ran := models.PickInstance(tis, taskId)
+		openRun(runId, func() {
+			// The log depends on the latest try, which the grid may not know yet.
+			// By now the user may have picked something else.
+			if ran && store.SelectedDAG() == dagId && store.SelectedRun() == runId && store.SelectedTask() == "" {
+				openTask(taskId)
+			}
+		})
+		if ran {
 			mainLayout.Execution().FocusTask(taskId)
-			openTask(taskId)
+			mainLayout.Execution().SetLogMessage("Loading logs...")
 		}
 	})
 
@@ -816,6 +833,7 @@ func main() {
 
 	kb.SetOnRefresh(func() {
 		runWindow.Reset()
+		runHistory.Reset()
 		ctx := context.Background()
 		for _, fetch := range []func(context.Context){fetchDAGs, fetchRollup, fetchHealth, fetchPools} {
 			go fetch(ctx)

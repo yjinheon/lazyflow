@@ -64,8 +64,14 @@ func TestFleetView(t *testing.T) {
 	}
 }
 
-func TestPercentNeverHidesAFailure(t *testing.T) {
-	if got := percent(999.0 / 1000); got != "99%" {
-		t.Errorf("999 of 1000 = %q, want 99%%", got)
+func TestFleetClickKeepsArrowsInStep(t *testing.T) {
+	v := NewFleetView()
+	v.UpdateDAGs([]models.DAG{{DagId: "a"}, {DagId: "b"}, {DagId: "c"}, {DagId: "d"}})
+	v.UpdateRuns(nil, false)
+	v.render(time.Now())
+	v.table.Select(4, -1) // a click right of the last column
+	v.table.InputHandler()(tcell.NewEventKey(tcell.KeyUp, 0, tcell.ModNone), nil)
+	if row, _ := v.table.GetSelection(); row != 3 {
+		t.Errorf("Up after a click on row 4 went to row %d", row)
 	}
 }

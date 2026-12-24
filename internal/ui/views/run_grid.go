@@ -16,34 +16,41 @@ const GridRuns = 20
 
 const (
 	gridMaxLabel = 34
-	gridFirstRun = 2 // columns before the first run: task, failure count
+	// gridMaxWaiting caps the runs that have not started, so that a large
+	// backfill does not push the history out.
+	gridMaxWaiting = 5
+	gridFirstRun   = 2 // columns before the first run: task, failure count
 )
 
 // GridData is one DAG's recent history.
 type GridData struct {
 	DagId     string
-	Runs      []models.DAGRun // oldest first
-	Instances map[string][]models.TaskInstance
+	Runs      []models.DAGRun                  // oldest first
+	Instances map[string][]models.TaskInstance // by run id; no entry until loaded
 	Defs      []models.Task
 	Partial   bool // some instances were not loaded
 }
 
-// LatestRuns picks the runs the grid shows from an unordered list: the most
-// recent GridRuns, oldest first. A run that has not started yet is the newest.
-func LatestRuns(runs []models.DAGRun) []models.DAGRun {
-	out := slices.Clone(runs)
-	slices.SortStableFunc(out, func(a, b models.DAGRun) int {
-		if a.StartDate.IsZero() != b.StartDate.IsZero() {
-			if a.StartDate.IsZero() {
-				return 1
-			}
-			return -1
+// LatestRuns picks the runs of dagId the grid shows: the most recent GridRuns,
+// oldest first, then those next in line to start. lists may overlap and come in
+// any order; the first copy of a run wins.
+func LatestRuns(dagId string, lists ...[]models.DAGRun) []models.DAGRun {
+	seen := map[string]bool{}
+	var started, waiting []models.DAGRun
+	for _, r := range slices.Concat(lists...) {
+		if r.DagId != dagId || seen[r.RunId] {
+			continue
 		}
-		if a.StartDate.IsZero() {
-			return a.RunAfter.Compare(b.RunAfter)
+		seen[r.RunId] = true
+		if r.StartDate.IsZero() {
+			waiting = append(waiting, r)
+		} else {
+			started = append(started, r)
 		}
-		return a.StartDate.Compare(b.StartDate)
-	})
+	}
+	slices.SortStableFunc(started, func(a, b models.DAGRun) int { return a.StartDate.Compare(b.StartDate) })
+	slices.SortStableFunc(waiting, func(a, b models.DAGRun) int { return a.RunAfter.Compare(b.RunAfter) })
+	out := append(started, waiting[:min(len(waiting), gridMaxWaiting)]...)
 	return out[max(len(out)-GridRuns, 0):]
 }
 
@@ -87,9 +94,32 @@ func NewRunGridView() *RunGridView {
 			v.onSelected(run.RunId, task)
 		}
 	})
+	v.table.SetInputCapture(v.keepInGrid)
 	v.AddItem(v.detail, 3, 0, false).AddItem(v.table, 0, 1, true)
 	v.SetMessage("Select a DAG to see its recent runs")
 	return v
+}
+
+// keepInGrid stops the cursor at the edges. tview would wrap it to another row,
+// or from the top row to the oldest run.
+func (v *RunGridView) keepInGrid(event *tcell.EventKey) *tcell.EventKey {
+	if len(v.tasks) == 0 {
+		return event
+	}
+	row, column := v.table.GetSelection()
+	key, r := event.Key(), event.Rune()
+	is := func(k tcell.Key, alias rune) bool { return key == k || key == tcell.KeyRune && r == alias }
+	switch {
+	case is(tcell.KeyUp, 'k') && row <= 1,
+		is(tcell.KeyLeft, 'h') && column <= gridFirstRun,
+		is(tcell.KeyRight, 'l') && column >= gridFirstRun+len(v.data.Runs)-1:
+		return nil
+	case key == tcell.KeyPgUp || key == tcell.KeyCtrlB:
+		_, _, _, height := v.table.GetInnerRect()
+		v.table.Select(max(row-max(height-1, 1), 1), column)
+		return nil
+	}
+	return event
 }
 
 // SetOnSelected registers a callback for Enter on a cell.
@@ -168,6 +198,9 @@ func (v *RunGridView) Update(data GridData) {
 		for col := range data.Runs {
 			state, ran := states[col][id]
 			sym, color := gridCell(state, ran)
+			if _, loaded := data.Instances[data.Runs[col].RunId]; !loaded {
+				sym = "?"
+			}
 			if state == "failed" {
 				failed++
 			}
@@ -201,6 +234,9 @@ func (v *RunGridView) renderDetail(row, column int) {
 		start = run.StartDate.Format("01-02 15:04") + "  " + formatDuration(runLength(run, now))
 	}
 	taskLine := "[gray]did not run[-]"
+	if _, loaded := v.data.Instances[run.RunId]; !loaded {
+		taskLine = "[gray]not loaded yet[-]"
+	}
 	var members []models.TaskInstance
 	for _, ti := range v.data.Instances[run.RunId] {
 		if ti.TaskId == task {
@@ -215,7 +251,7 @@ func (v *RunGridView) renderDetail(row, column int) {
 	}
 	legend := "[gray]Newest run on the right. Top row: run duration.  Enter opens the task's log  g list[-]"
 	if v.data.Partial {
-		legend = "[yellow]Too many task instances to load: older runs may have gaps.[-]  " + legend
+		legend = "[yellow]Many task instances: some are not loaded yet.[-]  " + legend
 	}
 	v.detail.SetText(fmt.Sprintf(" [yellow]Run:[-]  %s  %s  %s\n [yellow]Task:[-] %s  %s\n %s",
 		tview.Escape(run.RunId), colored(run.State), start, tview.Escape(task), taskLine, legend))

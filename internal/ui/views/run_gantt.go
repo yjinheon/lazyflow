@@ -53,13 +53,7 @@ func NewRunGanttView() *RunGanttView {
 			v.onSelected(v.rows[row-1])
 		}
 	})
-	// A click on a bar selects that column, which is not selectable, and tview
-	// would then skip a row on the next arrow key.
-	v.table.SetSelectionChangedFunc(func(row, column int) {
-		if column != 0 {
-			v.table.Select(row, 0)
-		}
-	})
+	keepFirstColumn(v.table)
 	v.AddItem(v.header, 2, 0, false).AddItem(v.table, 0, 1, true)
 	return v
 }
