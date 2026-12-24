@@ -44,11 +44,19 @@ func NewBackfillsView() *BackfillsView {
 	return v
 }
 
-// SetOnSelected registers a callback fired when the list cursor changes.
+// noBackfill is reported when the list has nothing to select.
+const noBackfill = -1
+
+// SetOnSelected registers a callback that receives the id under the cursor, or
+// noBackfill when the list is empty.
 func (v *BackfillsView) SetOnSelected(fn func(id int)) { v.onSelected = fn }
 
 // UpdateList re-renders the list table.
 func (v *BackfillsView) UpdateList(bfs []models.Backfill) {
+	selected := noBackfill
+	if row, _ := v.list.GetSelection(); row > 0 && row <= len(v.backfills) {
+		selected = v.backfills[row-1].ID
+	}
 	v.backfills = bfs
 	v.list.Clear()
 	headers := []string{"ID", "DAG", "State", "Range", "Progress", "Created"}
@@ -70,6 +78,25 @@ func (v *BackfillsView) UpdateList(bfs []models.Backfill) {
 			v.list.SetCell(row, c, tview.NewTableCell(s))
 		}
 	}
+
+	if len(bfs) == 0 {
+		v.list.SetSelectable(false, false) // see DagListView.setup: header-only loop
+		setEmptyHint(v.list, "No backfills for this DAG. Press b to create one.")
+		if v.onSelected != nil {
+			v.onSelected(noBackfill)
+		}
+		return
+	}
+	// Select reports the row even when the cursor has not moved, so the first
+	// backfill can be acted on without pressing an arrow key.
+	v.list.SetSelectable(true, false)
+	cursor := 1
+	for i, bf := range bfs {
+		if bf.ID == selected {
+			cursor = i + 1
+		}
+	}
+	v.list.Select(cursor, 0)
 }
 
 // UpdateDetail re-renders the right-hand pane for the currently selected
