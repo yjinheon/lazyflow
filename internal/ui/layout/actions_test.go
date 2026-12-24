@@ -33,7 +33,7 @@ func TestEnterOnCancelDoesNotSubmit(t *testing.T) {
 func TestBackfillFormKeepsWrongInput(t *testing.T) {
 	m := NewMainLayout(tview.NewApplication())
 	var got []BackfillParams
-	params := BackfillParams{FromDate: "2026-12-32", ToDate: "2026-12-31", Reprocess: models.ReprocessFailed, MaxActiveRuns: "3", DagRunConf: "{}"}
+	params := BackfillParams{FromDate: "2026-12-32", ToDate: "2026-12-31", Reprocess: models.ReprocessFailed, MaxActiveRuns: "3", DagRunConf: "{}", Zone: "KST"}
 	m.ShowBackfillModal("etl", params, func(p BackfillParams) error {
 		if got = append(got, p); len(got) == 1 {
 			return errors.New("no such date")

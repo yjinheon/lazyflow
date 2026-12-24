@@ -122,12 +122,13 @@ func TestCalendarDropsAnswersForOtherPages(t *testing.T) {
 func TestBackfillPreviewConfirmsOnlyWhatItLists(t *testing.T) {
 	var created *BackfillPreview
 	v := NewBackfillPreviewView("etl", nil, func(p BackfillPreview) { created = &p })
-	enter := func() bool {
+	press := func(k tcell.Key, r rune) bool {
 		created = nil
-		v.InputHandler()(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), nil)
+		v.InputHandler()(tcell.NewEventKey(k, r, tcell.ModNone), nil)
 		return created != nil
 	}
-	if enter() {
+	yes := func() bool { return press(tcell.KeyRune, 'y') }
+	if yes() {
 		t.Error("created before Airflow answered")
 	}
 	runs := []models.DryRunBackfill{{PartitionKey: "2026-12-04"}}
@@ -135,18 +136,100 @@ func TestBackfillPreviewConfirmsOnlyWhatItLists(t *testing.T) {
 		"empty":          {},
 		"another active": {Runs: runs, Active: 3},
 	} {
-		if v.SetPreview(p, nil); enter() {
+		p.Zone = time.UTC
+		if v.SetPreview(p, nil); yes() {
 			t.Errorf("created although the preview is: %s", name)
 		}
 	}
-	if v.SetPreview(BackfillPreview{Runs: runs}, errors.New("422")); enter() {
+	if v.SetPreview(BackfillPreview{Runs: runs}, errors.New("422")); yes() {
 		t.Error("created after a failed preview")
 	}
-	v.SetPreview(BackfillPreview{Request: models.BackfillRequest{DagId: "etl"}, Runs: runs, DAGPaused: true}, nil)
+	good := BackfillPreview{Request: models.BackfillRequest{DagId: "etl"}, Runs: runs, DAGPaused: true, Zone: time.UTC}
+	v.SetPreview(good, nil)
 	if text := v.GetText(true); !strings.Contains(text, "2026-12-04") || !strings.Contains(text, "paused") {
 		t.Errorf("preview:\n%s", text)
 	}
-	if !enter() || created.Request.DagId != "etl" {
+	if press(tcell.KeyEnter, 0) { // it may be left over from the form
+		t.Error("Enter confirmed")
+	}
+	if !yes() || created.Request.DagId != "etl" {
 		t.Errorf("created=%+v", created)
+	}
+	if yes() {
+		t.Error("confirmed twice")
+	}
+	if v.SetPreview(good, nil); !yes() {
+		t.Error("the new list cannot be confirmed")
+	}
+}
+
+func TestBackfillPreviewShowsDatesInOneZone(t *testing.T) {
+	seoul := time.FixedZone("KST", 9*3600)
+	due := func(s string) *time.Time {
+		at, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &at
+	}
+	v := NewBackfillPreviewView("etl", nil, nil)
+	p := BackfillPreview{
+		Zone:    seoul,
+		Request: models.BackfillRequest{FromDate: *due("2026-12-19T15:00:00Z"), ToDate: *due("2026-12-21T14:59:59Z")},
+		Runs:    []models.DryRunBackfill{{LogicalDate: due("2026-12-20T00:00:00+09:00")}, {LogicalDate: due("2026-12-20T15:00:00Z")}},
+	}
+	v.SetPreview(p, nil)
+	text := v.GetText(true)
+	if strings.Contains(text, "UTC") || strings.Count(text, "2026-12-20 00:00 KST") != 2 || !strings.Contains(text, "2026-12-21 00:00 KST") {
+		t.Errorf("mixed zones:\n%s", text)
+	}
+	if strings.Contains(text, "other dates") {
+		t.Error("warned about dates that were asked for")
+	}
+	p.Runs = []models.DryRunBackfill{{PartitionKey: "2026-12-18", PartitionDate: due("2026-12-18T18:00:00Z")}}
+	if v.SetPreview(p, nil); !strings.Contains(v.GetText(true), "other dates") {
+		t.Error("no warning about a partition of another date")
+	}
+}
+
+func TestCalendarKeepsTheCursorOnScreen(t *testing.T) {
+	v := loadedCalendar(t)
+	screen := tcell.NewSimulationScreen("")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	screen.SetSize(100, 10) // five weeks
+	v.SetRect(0, 0, 100, 10)
+	shows := func(want string) {
+		t.Helper()
+		screen.Clear()
+		v.Draw(screen)
+		screen.Show()
+		cells, w, h := screen.GetContents()
+		var b strings.Builder
+		for i := range w * h {
+			b.WriteString(string(cells[i].Runes))
+		}
+		if text := b.String(); !strings.Contains(text, want) || !strings.Contains(text, "Mon     Tue") {
+			t.Errorf("%q or the weekdays are not on screen", want)
+		}
+	}
+	shows("Dec 21")
+	pressOn(v, tcell.KeyHome)
+	shows("Oct 05")
+	pressOn(v, tcell.KeyEnd)
+	shows("Dec 21")
+}
+
+func TestCalendarTurnAfterAnError(t *testing.T) {
+	v := loadedCalendar(t)
+	pressOn(v, 'v')
+	v.Turn(-1)
+	v.SetError(v.Page(), "timeout")
+	if !v.Turn(1) || v.Page().Back != 0 {
+		t.Error("stuck on the page that failed")
+	}
+	if v.ClearRange() {
+		t.Error("the range outlived its page")
 	}
 }

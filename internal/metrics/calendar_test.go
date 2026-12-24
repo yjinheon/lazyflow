@@ -23,8 +23,28 @@ func at(s string) *time.Time {
 	return &t
 }
 
+// Every machine's own zone would make these tests differ.
+func init() { time.Local = time.FixedZone("KST", 9*3600) }
+
+func TestCronRunsPerDay(t *testing.T) {
+	for summary, want := range map[string]int{
+		"0 3 * * *": 1, "0 0 * * 0": 1, "0,30 9 * * *": 2, "0 * * * *": 24, "*/15 9-16/2 * * 1-5": 16,
+		"30/10 22-1 * * *": 12, "* * * * *": 1440, "0 3 * * *, 0 15 * * *": 2,
+		"@once": -1, "@continuous": -1, "1 day, 0:00:00": -1, "0:30:00": -1, "Asset": -1, "None": -1, "": -1,
+		"Asset or 0 3 * * *": -1, "5 events in the year": -1, "*/0 * * * *": -1, "0 0 * * * 30": -1,
+	} {
+		got, ok := CronRunsPerDay(summary)
+		if !ok {
+			got = -1
+		}
+		if got != want {
+			t.Errorf("%q: %d, want %d", summary, got, want)
+		}
+	}
+}
+
 func TestBuildCalendarByPartition(t *testing.T) {
-	dag := models.DAGDetails{StartDate: at("2026-12-02T00:00:00Z"), Timezone: "Asia/Seoul"}
+	dag := models.DAGDetails{StartDate: at("2026-12-02T00:00:00Z"), EndDate: at("2026-12-05T00:00:00Z")}
 	dag.TimetablePartitioned = true
 	run := func(id, key, state string, start string) models.DAGRun {
 		return models.DAGRun{RunId: id, PartitionKey: key, State: state, StartDate: *at(start)}
@@ -39,6 +59,7 @@ func TestBuildCalendarByPartition(t *testing.T) {
 	}, []models.DryRunBackfill{
 		due("2026-12-01T18:00:00"), // before the DAG started
 		due("2026-12-02T18:00:00"),
+		due("2026-12-05T18:00:00"), // after it ended
 		due("2026-12-04T18:00:00"), // due because it failed, not because it is missing
 	})
 
@@ -55,9 +76,8 @@ func TestBuildCalendarByPartition(t *testing.T) {
 }
 
 // 15:00 UTC is already the next day in Seoul.
-func TestBuildCalendarUsesTheDAGsZone(t *testing.T) {
-	dag := models.DAGDetails{Timezone: "Asia/Seoul"}
-	cal := BuildCalendar(dag, []models.DAGRun{
+func TestBuildCalendarUsesLocalDays(t *testing.T) {
+	cal := BuildCalendar(models.DAGDetails{}, []models.DAGRun{
 		{RunId: "a", LogicalDate: *at("2026-12-03T15:00:00Z"), State: "success"},
 		{RunId: "2020-01-01 by hand", RunAfter: *at("2026-12-04T03:00:00Z"), State: "failed"},
 	}, []models.DryRunBackfill{{LogicalDate: at("2026-12-03T15:00:00Z")}, {LogicalDate: at("2026-12-04T15:00:00Z")}})

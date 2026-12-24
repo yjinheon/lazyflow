@@ -36,13 +36,14 @@ func NewCalendarView() *CalendarView {
 	v := &CalendarView{
 		Flex:   tview.NewFlex().SetDirection(tview.FlexRow),
 		header: tview.NewTextView().SetDynamicColors(true).SetWrap(false),
-		table:  tview.NewTable(),
+		table:  tview.NewTable().SetFixed(1, 0),
 		detail: tview.NewTextView().SetDynamicColors(true).SetWrap(false),
 	}
 	v.SetBorder(true).SetTitle(" Calendar ")
 	v.detail.SetBorderPadding(0, 0, 2, 0)
 	v.table.SetInputCapture(v.handle)
 	v.table.SetMouseCapture(v.click)
+	v.table.SetDrawFunc(v.scrollToCursor)
 	body := tview.NewFlex().
 		AddItem(v.table, 7+7*calendarCell, 0, true).
 		AddItem(v.detail, 0, 1, false)
@@ -51,6 +52,18 @@ func NewCalendarView() *CalendarView {
 }
 
 const calendarCell = 8 // width of a day, the gap to the next one included
+
+// scrollToCursor keeps the cursor's week in sight when not all of them fit. The
+// table cannot do it, having no cursor of its own.
+func (v *CalendarView) scrollToCursor(_ tcell.Screen, x, y, width, height int) (int, int, int, int) {
+	if v.loaded {
+		week := int(v.cursor.Sub(v.data.First).Hours() / (24 * 7))
+		offset, _ := v.table.GetOffset()
+		offset = min(max(offset, week-(height-2)), week) // the header takes a line
+		v.table.SetOffset(offset, 0)
+	}
+	return x, y, width, height
+}
 
 // SetOnOpen registers a callback for Enter on a date with a run.
 func (v *CalendarView) SetOnOpen(fn func(run models.DAGRun)) { v.onOpen = fn }
@@ -70,13 +83,17 @@ func (v *CalendarView) SetDAG(dagId string) {
 	v.render()
 }
 
-// Turn moves to an older (-1) or newer (+1) page. The caller must load it.
+// Turn moves to an older (-1) or newer (+1) page. The caller must load it. It drops
+// the selected range, whose other end would be out of sight.
 func (v *CalendarView) Turn(delta int) (turned bool) {
 	back := max(v.page.Back-delta, 0)
-	if back == v.page.Back || !v.loaded {
+	if back == v.page.Back || !v.loaded && v.stale == "" {
 		return false
 	}
-	v.cursor = v.cursor.AddDate(0, 0, -7*metrics.CalendarWeeks*(back-v.page.Back))
+	if !v.cursor.IsZero() {
+		v.cursor = v.cursor.AddDate(0, 0, -7*metrics.CalendarWeeks*(back-v.page.Back))
+	}
+	v.mark = time.Time{}
 	v.page.Back = back
 	v.loaded, v.stale, v.message = false, "", "Loading calendar..."
 	v.render()
@@ -299,7 +316,7 @@ func (v *CalendarView) renderHeader() {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, " [::b]%s[::-]  %s - %s  [gray]%s[-]  ", tview.Escape(v.page.DagId),
-		v.data.First.Format("2006-01-02"), v.lastDay().Format("2006-01-02"), v.data.Zone)
+		v.data.First.Format("2006-01-02"), v.lastDay().Format("2006-01-02"), v.data.Today.In(v.data.Zone).Format("MST"))
 	for _, state := range []string{"success", "failed", "running", metrics.StateMissing} {
 		mark, color := dayMark(state)
 		fmt.Fprintf(&b, " [%s]%s[-] %s", theme.MarkupHex(color), mark, state)

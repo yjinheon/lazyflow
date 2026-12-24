@@ -51,7 +51,7 @@ type Calendar map[time.Time][]Slot
 
 // BuildCalendar sorts runs into calendar days. due is what Airflow would backfill
 // with ReprocessFailed: dates that have no run or a failed one. The ones without a
-// run become missing slots, except before the DAG's start date.
+// run become missing slots, except outside the DAG's start and end date.
 func BuildCalendar(dag models.DAGDetails, runs []models.DAGRun, due []models.DryRunBackfill) Calendar {
 	loc := dag.Location()
 	slots := map[string]Slot{}
@@ -75,11 +75,13 @@ func BuildCalendar(dag models.DAGDetails, runs []models.DAGRun, due []models.Dry
 			slot.At = *d.PartitionDate
 		case d.LogicalDate != nil:
 			key, slot.At = dateKey(*d.LogicalDate), *d.LogicalDate
-			slot.Label = d.LogicalDate.In(loc).Format("2006-01-02 15:04 MST")
+			slot.Label = d.Label(loc)
 		default:
 			continue
 		}
-		if _, ok := slots[key]; ok || dag.StartDate != nil && slot.At.Before(*dag.StartDate) {
+		if _, ok := slots[key]; ok ||
+			dag.StartDate != nil && slot.At.Before(*dag.StartDate) ||
+			dag.EndDate != nil && slot.At.After(*dag.EndDate) {
 			continue
 		}
 		slots[key] = slot

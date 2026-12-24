@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +32,8 @@ type backfillActions struct {
 	poller   *app.Poller
 	calendar *app.RunCalendar
 	loadJob  app.KeyedJob
+	// pollEvery is how often the calendar is reloaded while it is on screen.
+	pollEvery time.Duration
 	// refresh reloads the runs and backfills of a DAG. It blocks, so it is called
 	// off the UI goroutine.
 	refresh func(dagId string)
@@ -42,7 +45,7 @@ func (a *backfillActions) Open(dagId string) { a.edit(dagId, a.defaults(dagId)) 
 // defaults fills in the form: the dates selected on the calendar if the user is on
 // it, else yesterday and today.
 func (a *backfillActions) defaults(dagId string) layout.BackfillParams {
-	today := time.Now()
+	today := metrics.Day(time.Now(), a.location(dagId))
 	params := layout.BackfillParams{
 		FromDate: today.AddDate(0, 0, -1).Format(time.DateOnly), ToDate: today.Format(time.DateOnly),
 		Reprocess: models.ReprocessNone, MaxActiveRuns: "10", DagRunConf: "{}",
@@ -58,11 +61,23 @@ func (a *backfillActions) defaults(dagId string) layout.BackfillParams {
 	return params
 }
 
+// location is the zone of the dates the user types and sees for a DAG.
+func (a *backfillActions) location(dagId string) *time.Location {
+	for _, dag := range a.store.GetDAGs() {
+		if dag.DagId == dagId {
+			return dag.Location()
+		}
+	}
+	return models.DAG{}.Location()
+}
+
 func (a *backfillActions) edit(dagId string, params layout.BackfillParams) {
+	loc := a.location(dagId)
+	params.Zone = time.Now().In(loc).Format("MST")
 	a.layout.ShowBackfillModal(dagId, params, func(params layout.BackfillParams) error {
-		req, err := backfillRequest(dagId, params, time.UTC, time.Now())
+		req, err := backfillRequest(dagId, params, loc, time.Now())
 		if err == nil {
-			a.preview(req, params)
+			a.preview(req, params, loc)
 		}
 		return err
 	})
@@ -86,59 +101,77 @@ func backfillRequest(dagId string, params layout.BackfillParams, loc *time.Locat
 	return req, nil
 }
 
-func (a *backfillActions) preview(req models.BackfillRequest, params layout.BackfillParams) {
-	dagId := req.DagId
-	view := views.NewBackfillPreviewView(dagId,
+// preview shows what the request would create. The runs are looked up again once
+// the user confirms, since Airflow makes its own list when it creates them: a date
+// may have become due, or a run ended, while the dialog was open.
+func (a *backfillActions) preview(req models.BackfillRequest, params layout.BackfillParams, loc *time.Location) {
+	var view *views.BackfillPreviewView
+	view = views.NewBackfillPreviewView(req.DagId,
 		func() {
 			a.layout.DismissModal()
-			a.edit(dagId, params)
+			a.edit(req.DagId, params)
 		},
-		func(p views.BackfillPreview) {
-			a.layout.DismissModal()
-			a.create(p)
+		func(confirmed views.BackfillPreview) {
+			go func() {
+				p, err := a.lookUp(req, loc)
+				a.post(func() {
+					switch {
+					case !a.layout.ModalShows(view): // the user went back or cancelled
+					case err != nil || p.Active > 0 || !p.SameRuns(confirmed):
+						p.Changed = true
+						view.SetPreview(p, err)
+					default:
+						a.layout.DismissModal()
+						a.create(req)
+					}
+				})
+			}()
 		})
 	a.layout.ShowBackfillPreview(view)
-
 	go func() {
-		p, err := func() (p views.BackfillPreview, err error) {
-			ctx := context.Background()
-			dag, err := a.client.GetDAGDetails(ctx, dagId)
-			if err != nil {
-				return p, err
-			}
-			p.DAGPaused = dag.IsPaused
-			if p.Request, err = backfillRequest(dagId, params, dag.Location(), time.Now()); err != nil {
-				return p, err
-			}
-			latest, err := a.client.ListBackfills(ctx, dagId, &api.ListOptions{Limit: 1, OrderBy: "-id"})
-			if err != nil {
-				return p, err
-			}
-			for _, bf := range latest.Backfills {
-				if bf.CompletedAt.IsZero() {
-					p.Active = bf.ID
-				}
-			}
-			runs, err := a.client.DryRunBackfill(ctx, p.Request)
-			if err != nil {
-				return p, err
-			}
-			p.Runs = runs.Backfills
-			return p, nil
-		}()
+		p, err := a.lookUp(req, loc)
 		a.post(func() { view.SetPreview(p, err) })
 	}()
 }
 
-func (a *backfillActions) create(p views.BackfillPreview) {
-	dagId := p.Request.DagId
+func (a *backfillActions) lookUp(req models.BackfillRequest, loc *time.Location) (views.BackfillPreview, error) {
+	ctx := context.Background()
+	p := views.BackfillPreview{Request: req, Zone: loc}
+	dag, err := a.client.GetDAGDetails(ctx, req.DagId)
+	if err != nil {
+		return p, err
+	}
+	p.DAGPaused = dag.IsPaused
+	latest, err := a.client.ListBackfills(ctx, req.DagId, &api.ListOptions{Limit: 1, OrderBy: "-id"})
+	if err != nil {
+		return p, err
+	}
+	for _, bf := range latest.Backfills {
+		if bf.CompletedAt.IsZero() {
+			p.Active = bf.ID
+		}
+	}
+	runs, err := a.client.DryRunBackfill(ctx, req)
+	if err != nil {
+		return p, err
+	}
+	p.Runs = runs.Backfills
+	return p, nil
+}
+
+func (a *backfillActions) create(req models.BackfillRequest) {
+	dagId := req.DagId
 	a.layout.StatusBar().SetStatus("Creating the backfill...")
 	go func() {
-		created, err := a.client.CreateBackfill(context.Background(), p.Request)
+		created, err := a.client.CreateBackfill(context.Background(), req)
 		a.post(func() {
 			if err != nil {
 				log.Printf("[ERROR] CreateBackfill: %v", err)
-				a.layout.StatusBar().SetError("backfill: " + err.Error())
+				msg := "backfill: " + err.Error()
+				if timeout := (net.Error)(nil); errors.As(err, &timeout) && timeout.Timeout() {
+					msg = "backfill: no answer in time; it may still have been created"
+				}
+				a.layout.StatusBar().SetError(msg)
 				return
 			}
 			a.layout.StatusBar().SetStatus(fmt.Sprintf("[green]Backfill #%d of %s created[-]", created.ID, dagId))
@@ -186,7 +219,7 @@ func (a *backfillActions) SyncCalendar(fresh bool) {
 		})
 	}
 	load(fresh)
-	a.poller.Restart(calendarPoll, 10*time.Second, func(context.Context) { load(false) })
+	a.poller.Restart(calendarPoll, a.pollEvery, func(context.Context) { load(false) })
 }
 
 // Turn shows older (-1) or newer (+1) weeks.
@@ -207,7 +240,7 @@ func loadBackfills(ctx context.Context, client *api.Client, dagId string) ([]mod
 	}
 	runs, _, err := api.FetchPages(3, func(offset int) ([]models.DAGRun, int, error) {
 		page, err := client.GetDAGRuns(ctx, dagId, &api.ListOptions{
-			Limit: api.PageSize, Offset: offset, OrderBy: "-id", RunType: "backfill",
+			Limit: api.PageSize, Offset: offset, OrderBy: "-id", RunTypes: []string{"backfill"},
 		})
 		if err != nil {
 			return nil, 0, err

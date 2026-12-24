@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yjinheon/lazyflow/pkg/airflow/models"
 )
@@ -95,5 +98,29 @@ func TestListBackfills_err(t *testing.T) {
 	defer srv.Close()
 	if _, err := c.ListBackfills(context.Background(), "x", nil); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+// Airflow ignores a filter it does not know, so a wrong name would go unnoticed.
+func TestRunFilters(t *testing.T) {
+	var got url.Values
+	c, srv := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Query()
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.FixedZone("KST", 9*3600))
+	if _, err := c.GetDAGRuns(context.Background(), "etl", &ListOptions{
+		RunTypes: []string{"manual", "asset_triggered"}, RunAfterGte: at, RunAfterLte: at, LogicalDateGte: at, LogicalDateLte: at,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	utc := []string{"2026-12-01T00:00:00Z"}
+	want := url.Values{
+		"run_type":      {"manual", "asset_triggered"},
+		"run_after_gte": utc, "run_after_lte": utc, "logical_date_gte": utc, "logical_date_lte": utc,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("query=%v, want %v", got, want)
 	}
 }

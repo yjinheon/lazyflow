@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -16,7 +17,7 @@ const (
 	// unnoticed.
 	calendarReloadEvery = 10 * time.Minute
 	// calendarMaxPerDay is the most scheduled runs a day for which missing ones
-	// are looked up: Airflow runs a database query for each.
+	// are looked up: Airflow runs a database query for each date.
 	calendarMaxPerDay = 24
 )
 
@@ -68,35 +69,36 @@ func (c *RunCalendar) Load(ctx context.Context, page metrics.CalendarPage, now t
 		end = now
 	}
 
-	opts := api.ListOptions{Limit: api.PageSize, OrderBy: "-id"}
-	if dag.TimetablePartitioned {
-		opts.RunAfterGte, opts.RunAfterLte = start, end
-	} else {
-		opts.LogicalDateGte, opts.LogicalDateLte = start, end
-	}
-	if !full {
-		opts.UpdatedAtGte = c.lastSync.Add(-runSyncOverlap)
-	}
-	changed, total, err := api.FetchPages(calendarMaxPages, func(offset int) ([]models.DAGRun, int, error) {
-		opts.Offset = offset
-		col, err := c.client.GetDAGRuns(ctx, page.DagId, &opts)
-		if err != nil {
-			return nil, 0, err
+	var changed []models.DAGRun
+	truncated := false
+	for _, opts := range calendarQueries(dag.DAG, page, start, end) {
+		opts.Limit, opts.OrderBy = api.PageSize, "-id"
+		if !full {
+			opts.UpdatedAtGte = c.lastSync.Add(-runSyncOverlap)
 		}
-		return col.DAGRuns, col.TotalEntries, nil
-	})
-	if err != nil {
-		return metrics.CalendarData{}, err
+		runs, total, err := api.FetchPages(calendarMaxPages, func(offset int) ([]models.DAGRun, int, error) {
+			opts.Offset = offset
+			col, err := c.client.GetDAGRuns(ctx, page.DagId, &opts)
+			if err != nil {
+				return nil, 0, err
+			}
+			return col.DAGRuns, col.TotalEntries, nil
+		})
+		if err != nil {
+			return metrics.CalendarData{}, err
+		}
+		changed = append(changed, runs...)
+		truncated = truncated || total > len(runs)
 	}
 
 	if full {
-		due, reason := c.findDue(ctx, page.DagId, start, end, now)
+		due, reason := c.findDue(ctx, dag, start, end)
 		if ctx.Err() != nil {
 			return metrics.CalendarData{}, ctx.Err()
 		}
 		c.page, c.dag, c.due, c.noMissing = page, dag, due, reason
 		c.runs = make(map[string]models.DAGRun, len(changed))
-		c.truncated, c.lastFull = total > len(changed), now
+		c.truncated, c.lastFull = truncated, now
 		if c.truncated { // a date without a known run may well have one
 			c.due, c.noMissing = nil, "the page has too many runs"
 		}
@@ -117,22 +119,38 @@ func (c *RunCalendar) Load(ctx context.Context, page metrics.CalendarPage, now t
 	}, nil
 }
 
+// calendarQueries returns the filters that together find the runs of a page.
+func calendarQueries(dag models.DAG, page metrics.CalendarPage, start, end time.Time) []api.ListOptions {
+	if dag.TimetablePartitioned {
+		queries := []api.ListOptions{{RunAfterGte: start, RunAfterLte: end}}
+		if page.Back > 0 {
+			// A partition run by hand is due when it was triggered, not on its date.
+			queries = append(queries, api.ListOptions{RunAfterGte: end, RunTypes: []string{"manual"}})
+		}
+		return queries
+	}
+	// Runs triggered by an asset, and some by hand, have no logical date.
+	undated := api.ListOptions{RunAfterGte: start, RunAfterLte: end}
+	if _, ok := metrics.CronRunsPerDay(dag.TimetableSummary); ok {
+		undated.RunTypes = []string{"manual", "asset_triggered"}
+	}
+	return []api.ListOptions{{LogicalDateGte: start, LogicalDateLte: end}, undated}
+}
+
 // findDue asks Airflow for the dates without a successful run. A DAG that cannot
 // be backfilled still has a calendar, so a failure is only reported.
-func (c *RunCalendar) findDue(ctx context.Context, dagId string, start, end, now time.Time) (due []models.DryRunBackfill, reason string) {
-	probe, err := c.client.DryRunBackfill(ctx, models.BackfillRequest{
-		DagId: dagId, FromDate: now.Add(-24 * time.Hour), ToDate: now, Reprocess: models.ReprocessCompleted, MaxActiveRuns: 1,
-	})
-	if err != nil {
-		return nil, err.Error()
-	}
-	if len(probe.Backfills) > calendarMaxPerDay+1 { // both ends count
-		return nil, "the DAG runs more than once an hour"
+func (c *RunCalendar) findDue(ctx context.Context, dag models.DAGDetails, start, end time.Time) (due []models.DryRunBackfill, reason string) {
+	perDay, ok := metrics.CronRunsPerDay(dag.TimetableSummary)
+	switch {
+	case !ok:
+		return nil, "the DAG has no cron schedule"
+	case perDay > calendarMaxPerDay:
+		return nil, fmt.Sprintf("the DAG runs more than %d times a day", calendarMaxPerDay)
 	}
 	// "failed" rather than "none", which Airflow refuses for DAGs that depend on
 	// past runs. BuildCalendar tells the two kinds apart.
 	all, err := c.client.DryRunBackfill(ctx, models.BackfillRequest{
-		DagId: dagId, FromDate: start, ToDate: end, Reprocess: models.ReprocessFailed, MaxActiveRuns: 1,
+		DagId: dag.DagId, FromDate: start.UTC(), ToDate: end.UTC(), Reprocess: models.ReprocessFailed, MaxActiveRuns: 1,
 	})
 	if err != nil {
 		return nil, err.Error()

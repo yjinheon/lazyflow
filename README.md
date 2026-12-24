@@ -33,10 +33,12 @@ Lazyflow is a terminal UI designed to simplify and accelerate interactions with 
 - **Lineage graph** toggle for the Lineage tab.
 - **DAG actions** — trigger, pause/unpause, and backfill straight from the UI.
 - **Backfill preview** — `b` lists the runs Airflow would create before it creates
-  any. Choose missing dates only, failed ones too, or all of them.
+  any; `y` creates them. Choose missing dates only, failed ones too, or all of them.
 - **Run calendar** — `g` on Backfills shows for each date whether the DAG ran,
   failed or never ran, by partition where the DAG has partitions. Pick a date, or a
-  range with `v`, and press `b` to backfill it.
+  range with `v`, and press `b` to backfill it. Partitions are by UTC date, as in
+  Airflow; other DAGs use your local time zone. Missing dates are shown for cron
+  schedules of at most 24 runs a day.
 - **Backfill management** — pause, unpause, and cancel running backfills.
 - **Cluster / pool panel** with a compact-vs-table view toggle.
 - **Auto-refresh** with per-resource intervals; manual refresh on demand.
@@ -223,6 +225,7 @@ With the calendar open (`g`):
 | Esc | Close without running |
 | Enter | Submit when focused outside a JSON text area |
 | Ctrl+J / Ctrl+M | Submit from anywhere in the form |
+| y / e | In a backfill preview: create the listed runs / back to the form |
 
 ## Acknowledgements
 

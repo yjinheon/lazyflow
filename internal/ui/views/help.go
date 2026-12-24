@@ -61,6 +61,7 @@ func (v *HelpView) render() {
 	row = v.addBinding(row, "Esc", "Close without running")
 	row = v.addBinding(row, "Enter", "Submit when focused outside a JSON text area")
 	row = v.addBinding(row, "Ctrl+J / Ctrl+M", "Submit from anywhere in the form")
+	row = v.addBinding(row, "y / e", "In a backfill preview: create the listed runs / back to the form")
 
 	row = v.addSection(row+1, "Backfill Actions")
 	row = v.addBinding(row, "p / u", "Pause / unpause selected backfill")

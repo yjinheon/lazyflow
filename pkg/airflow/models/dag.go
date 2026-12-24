@@ -13,6 +13,7 @@ type DAG struct {
 	Owners               []string  `json:"owners"`
 	Description          *string   `json:"description"`
 	TimetableDescription string    `json:"timetable_description"`
+	TimetableSummary     string    `json:"timetable_summary"` // the cron expression, if it has one
 	Tags                 []DagTag  `json:"tags"`
 	LastParsedTime       time.Time `json:"last_parsed_time"`
 	MaxActiveTasks       int       `json:"max_active_tasks"`
@@ -42,24 +43,21 @@ func (d DAG) DisplayName() string {
 	return d.DagId
 }
 
+// Location is the zone whose calendar days the DAG's runs belong to: the user's
+// own, or UTC for partitions, since that is how Airflow writes their keys. The API
+// does not tell the zone of the schedule; its "timezone" is the server's default.
+func (d DAG) Location() *time.Location {
+	if d.TimetablePartitioned {
+		return time.UTC
+	}
+	return time.Local
+}
+
 // DAGDetails is a DAG with what only /dags/{dag_id}/details returns.
 type DAGDetails struct {
 	DAG
 	StartDate *time.Time `json:"start_date"`
-	Timezone  string     `json:"timezone"`
-}
-
-// Location is the zone whose calendar days the DAG's runs belong to. Airflow
-// writes partition keys in UTC, whatever the zone of the schedule.
-func (d DAGDetails) Location() *time.Location {
-	if d.TimetablePartitioned {
-		return time.UTC
-	}
-	loc, err := time.LoadLocation(d.Timezone)
-	if err != nil {
-		return time.UTC
-	}
-	return loc
+	EndDate   *time.Time `json:"end_date"`
 }
 
 type DagTag struct {

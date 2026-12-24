@@ -9,7 +9,9 @@ import (
 
 // BackfillRange reads the ends of a backfill. Each is a date, which covers the
 // whole day in loc, or an exact RFC 3339 time. The end is never later than now:
-// Airflow would create runs of a partitioned DAG for the future.
+// Airflow would create runs of a partitioned DAG for the future. Both are in UTC,
+// because Airflow writes a partition key in the zone of the request when the start
+// is exactly a scheduled time.
 func BackfillRange(from, to string, loc *time.Location, now time.Time) (start, end time.Time, err error) {
 	start, _, err = parseMoment(from, loc)
 	if err != nil {
@@ -30,7 +32,7 @@ func BackfillRange(from, to string, loc *time.Location, now time.Time) (start, e
 	case end.After(now):
 		end = now.Truncate(time.Second)
 	}
-	return start, end, nil
+	return start.UTC(), end.UTC(), nil
 }
 
 func parseMoment(s string, loc *time.Location) (t time.Time, isDate bool, err error) {

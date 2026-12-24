@@ -3,7 +3,9 @@ package views
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
@@ -17,15 +19,35 @@ type BackfillPreview struct {
 	Runs      []models.DryRunBackfill // what Airflow would create
 	Active    int                     // id of a backfill of the DAG that has not ended; 0 if none
 	DAGPaused bool
+	Zone      *time.Location // for showing dates
+	Changed   bool           // the runs differ from those the user just confirmed
 }
 
-// BackfillPreviewView asks for confirmation before a backfill is created. Enter
-// works only once Airflow has listed the runs, and creates that very request.
+// SameRuns reports whether two previews list the same runs.
+func (p BackfillPreview) SameRuns(q BackfillPreview) bool {
+	return slices.EqualFunc(p.Runs, q.Runs, func(a, b models.DryRunBackfill) bool {
+		return a.Label(time.UTC) == b.Label(time.UTC)
+	})
+}
+
+// outsideRange reports whether a partition is not of the dates asked for: Airflow
+// goes by when a run is due, which run_offset can put on another date.
+func (p BackfillPreview) outsideRange() bool {
+	return slices.ContainsFunc(p.Runs, func(r models.DryRunBackfill) bool {
+		return r.PartitionDate != nil &&
+			(r.PartitionDate.Before(p.Request.FromDate) || r.PartitionDate.After(p.Request.ToDate))
+	})
+}
+
+// BackfillPreviewView asks for confirmation before a backfill is created. The key
+// is y, not Enter: Enter submits the form before it, and a second or held one would
+// confirm a list nobody has seen.
 type BackfillPreviewView struct {
 	*tview.TextView
 	dagId     string
 	preview   *BackfillPreview
 	failure   string
+	checking  bool // confirmed; the list is being compared with a new one
 	onEdit    func()
 	onConfirm func(BackfillPreview)
 }
@@ -43,6 +65,7 @@ func NewBackfillPreviewView(dagId string, onEdit func(), onConfirm func(Backfill
 
 // SetPreview fills in the answer.
 func (v *BackfillPreviewView) SetPreview(p BackfillPreview, err error) {
+	v.checking = false
 	v.preview, v.failure = &p, ""
 	if err != nil {
 		v.preview, v.failure = nil, err.Error()
@@ -50,7 +73,7 @@ func (v *BackfillPreviewView) SetPreview(p BackfillPreview, err error) {
 	v.render()
 }
 
-// blocked says why Enter does nothing, or "" when the backfill may be created.
+// blocked says why y does nothing, or "" when the backfill may be created.
 func (v *BackfillPreviewView) blocked() string {
 	switch {
 	case v.failure != "":
@@ -59,6 +82,8 @@ func (v *BackfillPreviewView) blocked() string {
 		return "Asking Airflow which runs this creates..."
 	case v.preview.Active > 0:
 		return fmt.Sprintf("Backfill #%d of this DAG has not ended. Airflow allows one at a time.", v.preview.Active)
+	case v.checking:
+		return "Checking that the list is still right..."
 	case len(v.preview.Runs) == 0:
 		return "Nothing to create for these dates."
 	}
@@ -67,10 +92,14 @@ func (v *BackfillPreviewView) blocked() string {
 
 func (v *BackfillPreviewView) handle(event *tcell.EventKey) *tcell.EventKey {
 	switch {
-	case event.Key() == tcell.KeyEnter:
+	case event.Rune() == 'y':
 		if v.blocked() == "" {
+			v.checking = true
+			v.render()
 			v.onConfirm(*v.preview)
 		}
+		return nil
+	case event.Key() == tcell.KeyEnter:
 		return nil
 	case event.Rune() == 'e':
 		v.onEdit()
@@ -85,7 +114,7 @@ func (v *BackfillPreviewView) render() {
 	if v.preview != nil {
 		req := v.preview.Request
 		const layout = "2006-01-02 15:04 MST"
-		fmt.Fprintf(&b, " [yellow]From:[-]      %s\n [yellow]To:[-]        %s\n", req.FromDate.Format(layout), req.ToDate.Format(layout))
+		fmt.Fprintf(&b, " [yellow]From:[-]      %s\n [yellow]To:[-]        %s\n", req.FromDate.In(v.preview.Zone).Format(layout), req.ToDate.In(v.preview.Zone).Format(layout))
 		fmt.Fprintf(&b, " [yellow]Runs for:[-]  %s\n [yellow]At once:[-]   %d\n", ReprocessLabel(req.Reprocess), req.MaxActiveRuns)
 		if len(req.Conf) > 0 {
 			conf, _ := json.Marshal(req.Conf)
@@ -100,15 +129,21 @@ func (v *BackfillPreviewView) render() {
 		if len(v.preview.Runs) == 1 {
 			runs = "this run"
 		}
-		fmt.Fprintf(&b, " [::b]Enter[::-] creates %s, [::b]e[::-] edits, [::b]Esc[::-] cancels\n", runs)
+		fmt.Fprintf(&b, " [::b]y[::-] creates %s, [::b]e[::-] edits, [::b]Esc[::-] cancels\n", runs)
 	}
 	if v.preview != nil {
+		if v.preview.Changed {
+			b.WriteString(" [yellow]The list has changed since you confirmed it. Check it again.[-]\n")
+		}
+		if v.preview.outsideRange() {
+			b.WriteString(" [yellow]Some partitions are of other dates: this DAG runs them on the dates above.[-]\n")
+		}
 		if v.preview.DAGPaused {
 			b.WriteString(" [yellow]The DAG is paused: they wait until it is unpaused.[-]\n")
 		}
 		b.WriteString("\n")
 		for _, r := range v.preview.Runs {
-			fmt.Fprintf(&b, "  %s\n", tview.Escape(r.Label()))
+			fmt.Fprintf(&b, "  %s\n", tview.Escape(r.Label(v.preview.Zone)))
 		}
 	}
 	v.SetText(b.String())

@@ -67,12 +67,12 @@ type DryRunBackfill struct {
 	PartitionDate *time.Time `json:"partition_date"`
 }
 
-// Label names the run by its partition or date.
-func (d DryRunBackfill) Label() string {
+// Label names the run by its partition, or by its date in loc.
+func (d DryRunBackfill) Label(loc *time.Location) string {
 	if d.PartitionKey != "" || d.LogicalDate == nil {
 		return d.PartitionKey
 	}
-	return d.LogicalDate.Format("2006-01-02 15:04 MST")
+	return d.LogicalDate.In(loc).Format("2006-01-02 15:04 MST")
 }
 
 // State derives a display state. Order matters: paused > completed > running.

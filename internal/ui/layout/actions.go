@@ -22,6 +22,7 @@ type BackfillParams struct {
 	Reprocess     string // one of views.ReprocessBehaviors
 	MaxActiveRuns string
 	DagRunConf    string
+	Zone          string // names the zone of the dates
 }
 
 func (m *MainLayout) ShowTriggerModal(dagId string, onSubmit func(TriggerParams)) {
@@ -94,8 +95,8 @@ func (m *MainLayout) ShowBackfillModal(dagId string, params BackfillParams, onSu
 	for i, behavior := range views.ReprocessBehaviors {
 		labels[i] = views.ReprocessLabel(behavior)
 	}
-	from := tview.NewInputField().SetLabel("From Date").SetText(params.FromDate).SetFieldWidth(40)
-	to := tview.NewInputField().SetLabel("To Date (included)").SetText(params.ToDate).SetFieldWidth(40)
+	from := tview.NewInputField().SetLabel(fmt.Sprintf("From Date (%s)", params.Zone)).SetText(params.FromDate).SetFieldWidth(40)
+	to := tview.NewInputField().SetLabel("To Date, included").SetText(params.ToDate).SetFieldWidth(40)
 	reprocess := tview.NewDropDown().SetLabel("Runs for").SetOptions(labels, nil).
 		SetCurrentOption(max(slices.Index(views.ReprocessBehaviors, params.Reprocess), 0))
 	maxRuns := tview.NewInputField().SetLabel("Max Active Runs").SetText(params.MaxActiveRuns).SetFieldWidth(10)
@@ -112,6 +113,7 @@ func (m *MainLayout) ShowBackfillModal(dagId string, params BackfillParams, onSu
 			Reprocess:     views.ReprocessBehaviors[max(choice, 0)],
 			MaxActiveRuns: maxRuns.GetText(),
 			DagRunConf:    conf.GetText(),
+			Zone:          params.Zone,
 		})
 		if err != nil {
 			problem.SetText(err.Error())
@@ -200,13 +202,13 @@ func (m *MainLayout) openModal(dialog, focus tview.Primitive) {
 	if !m.modalOpen { // else keep the panel behind the first one
 		m.modalReturn = m.app.GetFocus()
 	}
-	m.modalOpen = true
+	m.modalOpen, m.modalContent = true, focus
 	m.app.SetRoot(m.overlay, true)
 	m.app.SetFocus(focus)
 }
 
 func (m *MainLayout) dismissModal() {
-	m.modalOpen = false
+	m.modalOpen, m.modalContent = false, nil
 	m.app.SetRoot(m.root, true)
 	if m.modalReturn == nil {
 		m.modalReturn = m.dagList
@@ -230,6 +232,9 @@ func (m *MainLayout) ShowText(title, text string) (update func(string)) {
 }
 
 func (m *MainLayout) IsModalVisible() bool { return m.modalOpen }
+
+// ModalShows reports whether p is the content of the open dialog.
+func (m *MainLayout) ModalShows(p tview.Primitive) bool { return m.modalOpen && m.modalContent == p }
 
 func (m *MainLayout) DismissModal() { m.dismissModal() }
 

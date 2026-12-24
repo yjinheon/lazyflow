@@ -50,6 +50,7 @@ type MainLayout struct {
 	helpView        *views.HelpView
 	modalOpen       bool
 	overlay         *tview.Pages    // the open dialog over the main layout
+	modalContent    tview.Primitive // what the open dialog shows
 	modalReturn     tview.Primitive // focus to restore when the modal closes
 	searchOpen      bool
 

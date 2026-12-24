@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,8 @@ func TestBackfillRange(t *testing.T) {
 	}{
 		{from: "2026-12-01", to: "2026-12-01", wantFrom: "2026-11-30T15:00:00Z", wantTo: "2026-12-01T14:59:59Z"},
 		{from: " 2026-12-01T06:00:00Z ", to: "2026-12-02", wantFrom: "2026-12-01T06:00:00Z", wantTo: "2026-12-02T14:59:59Z"},
+		// Airflow would write this zone into the partition key.
+		{from: "2026-12-01T03:00:00+09:00", to: "2026-12-01", wantFrom: "2026-11-30T18:00:00Z", wantTo: "2026-12-01T14:59:59Z"},
 		{from: "2026-12-20", to: "2027-01-31", wantFrom: "2026-12-19T15:00:00Z", wantTo: "2026-12-24T03:00:00Z"},
 		{from: "2026-12-02", to: "2026-12-01", wantErr: "ends before"},
 		{from: "2026-12-26", to: "2026-12-27", wantErr: "future"},
@@ -33,8 +36,8 @@ func TestBackfillRange(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || from.UTC().Format(time.RFC3339) != c.wantFrom || to.UTC().Format(time.RFC3339) != c.wantTo {
-			t.Errorf("%s..%s = %v..%v (%v)", c.from, c.to, from.UTC(), to.UTC(), err)
+		if err != nil || from.Format(time.RFC3339) != c.wantFrom || to.Format(time.RFC3339) != c.wantTo {
+			t.Errorf("%s..%s = %v..%v (%v)", c.from, c.to, from, to, err)
 		}
 	}
 }
@@ -78,7 +81,7 @@ func TestRunCalendarLoad(t *testing.T) {
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC) // a Thursday
 	day := func(d int) time.Time { return time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC) }
 	f := &fakeCalendar{perDay: 1}
-	f.dag.TimetablePartitioned = true
+	f.dag.TimetablePartitioned, f.dag.TimetableSummary = true, "0 3 * * *"
 	c := NewRunCalendar(f)
 	page := metrics.CalendarPage{DagId: "etl"}
 	ctx := context.Background()
@@ -120,15 +123,56 @@ func TestRunCalendarLoad(t *testing.T) {
 	}
 }
 
+// Runs without a logical date, or due on another day than their partition, need a
+// query of their own.
+func TestRunCalendarFindsUndatedRuns(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		schedule    string
+		partitioned bool
+		back        int
+		want        string // the second query
+	}{
+		{schedule: "Asset", want: "in the page, types []"},
+		{schedule: "0 3 * * *", want: "in the page, types [manual asset_triggered]"},
+		{schedule: "0 3 * * *", partitioned: true},
+		{schedule: "0 3 * * *", partitioned: true, back: 1, want: "after the page, types [manual]"},
+	} {
+		f := &fakeCalendar{}
+		f.dag.TimetableSummary, f.dag.TimetablePartitioned = c.schedule, c.partitioned
+		if _, err := NewRunCalendar(f).Load(context.Background(), metrics.CalendarPage{DagId: "etl", Back: c.back}, now, false); err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if len(f.lists) > 1 {
+			got = "in the page"
+			if f.lists[1].RunAfterLte.IsZero() && f.lists[1].RunAfterGte.Equal(f.lists[0].RunAfterLte) {
+				got = "after the page"
+			}
+			got += fmt.Sprintf(", types %v", f.lists[1].RunTypes)
+		}
+		if got != c.want || f.lists[0].LogicalDateGte.IsZero() != c.partitioned {
+			t.Errorf("%+v: second query %q, first %+v", c, got, f.lists[0])
+		}
+	}
+}
+
 // Without a trustworthy answer the calendar must say so, not show gaps.
 func TestRunCalendarWithoutMissingDates(t *testing.T) {
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	for name, f := range map[string]*fakeCalendar{
-		"no schedule":   {dryErr: errors.New("etl has no schedule")},
-		"every minute":  {perDay: 1440},
-		"too many runs": {perDay: 1, total: 1 << 20},
+		"refused":          {dryErr: errors.New("no")},
+		"* * * * *":        {perDay: 1},
+		"@once":            {perDay: 1},
+		"1 day, 0:00:00":   {perDay: 1},
+		"*/1 9-15 * * 1-5": {perDay: 1},
+		"too many runs":    {perDay: 1, total: 1 << 20},
 	} {
-		f.dag.TimetablePartitioned = true
+		f.dag.TimetablePartitioned, f.dag.TimetableSummary = true, name
+		asked := name == "refused" || name == "too many runs"
+		if asked {
+			f.dag.TimetableSummary = "0 3 * * *"
+		}
 		data, err := NewRunCalendar(f).Load(context.Background(), metrics.CalendarPage{DagId: "etl"}, now, false)
 		if err != nil || data.NoMissing == "" {
 			t.Errorf("%s: reason %q, err %v", name, data.NoMissing, err)
@@ -138,8 +182,8 @@ func TestRunCalendarWithoutMissingDates(t *testing.T) {
 				t.Errorf("%s: %v shown as missing", name, day)
 			}
 		}
-		if name == "every minute" && len(f.dryRuns) != 1 {
-			t.Errorf("asked for 12 weeks of minutes: %d dry runs", len(f.dryRuns))
+		if (len(f.dryRuns) > 0) != asked {
+			t.Errorf("%s: %d dry runs", name, len(f.dryRuns))
 		}
 	}
 }

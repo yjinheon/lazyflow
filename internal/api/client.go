@@ -101,8 +101,8 @@ type ListOptions struct {
 	// LogicalDateGte and Lte leave out runs without a logical date.
 	LogicalDateGte time.Time
 	LogicalDateLte time.Time
-	// RunType filters dag runs by type (e.g. "backfill"). Empty = no filter.
-	RunType string
+	// RunTypes filters dag runs by type (e.g. "backfill"). Empty = no filter.
+	RunTypes []string
 	// StartDateGte keeps only what started at or after this instant, which also
 	// leaves out anything not started yet. Zero = no filter.
 	StartDateGte time.Time
@@ -126,8 +126,8 @@ func (o *ListOptions) apply(q url.Values) {
 	if o.State != "" {
 		q.Set("state", o.State)
 	}
-	if o.RunType != "" {
-		q.Set("run_type", o.RunType)
+	for _, t := range o.RunTypes {
+		q.Add("run_type", t)
 	}
 	for name, t := range map[string]time.Time{
 		"run_after_gte": o.RunAfterGte, "run_after_lte": o.RunAfterLte,
@@ -240,7 +240,7 @@ func (c *Client) GetDAGRuns(ctx context.Context, dagId string, opts *ListOptions
 	return &out, nil
 }
 
-// GetDAGDetails returns a DAG with its start date and timezone.
+// GetDAGDetails returns a DAG with its start and end date.
 func (c *Client) GetDAGDetails(ctx context.Context, dagId string) (*models.DAGDetails, error) {
 	var out models.DAGDetails
 	if err := c.get(ctx, fmt.Sprintf(EndpointDAGDetails, url.PathEscape(dagId)), nil, &out); err != nil {

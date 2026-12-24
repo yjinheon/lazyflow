@@ -768,7 +768,7 @@ func main() {
 	}
 	backfills := &backfillActions{
 		client: client, store: store, post: dispatcher.Post, layout: mainLayout, poller: poller,
-		calendar: app.NewRunCalendar(client),
+		calendar: app.NewRunCalendar(client), pollEvery: 10 * time.Second,
 	}
 	backfills.refresh = func(dagId string) {
 		refreshBackfills(dagId)
