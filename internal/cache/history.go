@@ -36,6 +36,11 @@ func mergeTaskInstances(existing, incoming []models.TaskInstance) []models.TaskI
 	for _, ti := range incoming {
 		byKey[taskKey{ti.DagId, ti.RunId, ti.TaskId, ti.MapIndex}] = ti
 	}
+	for k := range byKey {
+		if k.mapIndex >= 0 { // the task has expanded: drop its placeholder
+			delete(byKey, taskKey{k.dagId, k.runId, k.taskId, -1})
+		}
+	}
 	out := make([]models.TaskInstance, 0, len(byKey))
 	for _, ti := range byKey {
 		out = append(out, ti)

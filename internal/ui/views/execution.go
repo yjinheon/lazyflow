@@ -44,6 +44,7 @@ type RunData struct {
 	Defs      []models.Task
 	Critical  map[string]bool          // task ids on the critical path
 	Averages  map[string]time.Duration // usual duration per task id
+	Total     int                      // instances the run has; more than len(Instances) when not all were loaded
 }
 
 // ExecutionView is the live dashboard of one DAG run.
@@ -161,9 +162,13 @@ func (v *ExecutionView) renderSummary() {
 	if slices.ContainsFunc(v.rows, func(r taskRow) bool { return r.critical }) {
 		critical = fmt.Sprintf("  -  [%s]critical path[-]", theme.GanttMarkupColor("critical"))
 	}
+	partial := ""
+	if v.data.Total > len(tis) {
+		partial = fmt.Sprintf("  -  [yellow]only %d of %d task instances loaded[-]", len(tis), v.data.Total)
+	}
 	v.summary.SetText(fmt.Sprintf(
-		" [%s]%s %s[-]  -  %s  -  [green]%d/%d done[-] - [red]%d failed[-] - [gray]%d queued[-]  -  [gray]Enter load logs / 3 full logs[-]%s",
-		theme.MarkupHex(color), sym, run.RunId, start, s.Done, s.Total, s.Failed, s.Queued, critical))
+		" [%s]%s %s[-]  -  %s  -  [green]%d/%d done[-] - [red]%d failed[-] - [gray]%d queued[-]%s  -  [gray]Enter load logs / 3 full logs[-]%s",
+		theme.MarkupHex(color), sym, run.RunId, start, s.Done, s.Total, s.Failed, s.Queued, partial, critical))
 }
 
 const (

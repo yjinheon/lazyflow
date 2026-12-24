@@ -12,7 +12,11 @@ import (
 	"github.com/yjinheon/lazyflow/pkg/airflow/models"
 )
 
-var ganttWindows = []time.Duration{6 * time.Hour, 24 * time.Hour, 7 * 24 * time.Hour}
+// GanttSpan is the longest window the gantt offers, and so how much run history
+// it needs.
+const GanttSpan = 7 * 24 * time.Hour
+
+var ganttWindows = []time.Duration{6 * time.Hour, 24 * time.Hour, GanttSpan}
 
 const ganttMaxLabel = 34
 
@@ -47,6 +51,13 @@ func NewRunGanttView() *RunGanttView {
 	v.table.SetSelectedFunc(func(row, _ int) {
 		if row > 0 && row <= len(v.rows) && v.onSelected != nil {
 			v.onSelected(v.rows[row-1])
+		}
+	})
+	// A click on a bar selects that column, which is not selectable, and tview
+	// would then skip a row on the next arrow key.
+	v.table.SetSelectionChangedFunc(func(row, column int) {
+		if column != 0 {
+			v.table.Select(row, 0)
 		}
 	})
 	v.AddItem(v.header, 2, 0, false).AddItem(v.table, 0, 1, true)
