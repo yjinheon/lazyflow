@@ -135,6 +135,7 @@ func TestBackfillPreviewConfirmsOnlyWhatItLists(t *testing.T) {
 	for name, p := range map[string]BackfillPreview{
 		"empty":          {},
 		"another active": {Runs: runs, Active: 3},
+		"changed":        {Runs: runs, Changed: true},
 	} {
 		p.Zone = time.UTC
 		if v.SetPreview(p, nil); yes() {

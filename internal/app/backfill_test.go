@@ -46,7 +46,8 @@ type fakeCalendar struct {
 	dag     models.DAGDetails
 	perDay  int
 	dryErr  error
-	total   int // pretended number of runs
+	total   int            // pretended number of runs
+	undated *models.DAGRun // answers the queries by run_after
 	lists   []api.ListOptions
 	dryRuns []models.BackfillRequest
 }
@@ -57,6 +58,9 @@ func (f *fakeCalendar) GetDAGDetails(context.Context, string) (*models.DAGDetail
 
 func (f *fakeCalendar) GetDAGRuns(_ context.Context, _ string, opts *api.ListOptions) (*models.DAGRunCollection, error) {
 	f.lists = append(f.lists, *opts)
+	if f.undated != nil && !opts.RunAfterGte.IsZero() {
+		return &models.DAGRunCollection{DAGRuns: []models.DAGRun{*f.undated}, TotalEntries: 1}, nil
+	}
 	r := models.DAGRun{RunId: "r", PartitionKey: "2026-12-22T18:00:00", State: "success"}
 	if !opts.UpdatedAtGte.IsZero() {
 		r.State = "failed"
@@ -134,9 +138,9 @@ func TestRunCalendarFindsUndatedRuns(t *testing.T) {
 		want        string // the second query
 	}{
 		{schedule: "Asset", want: "in the page, types []"},
-		{schedule: "0 3 * * *", want: "in the page, types [manual asset_triggered]"},
+		{schedule: "0 3 * * *", want: "in the page, types [manual asset_triggered asset_materialization]"},
 		{schedule: "0 3 * * *", partitioned: true},
-		{schedule: "0 3 * * *", partitioned: true, back: 1, want: "after the page, types [manual]"},
+		{schedule: "0 3 * * *", partitioned: true, back: 1, want: "after the page, types [manual asset_triggered asset_materialization]"},
 	} {
 		f := &fakeCalendar{}
 		f.dag.TimetableSummary, f.dag.TimetablePartitioned = c.schedule, c.partitioned
@@ -154,6 +158,25 @@ func TestRunCalendarFindsUndatedRuns(t *testing.T) {
 		if got != c.want || f.lists[0].LogicalDateGte.IsZero() != c.partitioned {
 			t.Errorf("%+v: second query %q, first %+v", c, got, f.lists[0])
 		}
+	}
+}
+
+// Every query's runs must show, and any of them being cut off must be told.
+func TestRunCalendarMergesItsQueries(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	f := &fakeCalendar{undated: &models.DAGRun{RunId: "by asset", RunAfter: now, State: "success"}}
+	f.dag.TimetableSummary = "Asset"
+	data, err := NewRunCalendar(f).Load(context.Background(), metrics.CalendarPage{DagId: "etl"}, now, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := metrics.WorstState(data.Days[time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)]); s != "success" || data.Truncated {
+		t.Errorf("the run without a logical date: %q, truncated %v", s, data.Truncated)
+	}
+	f.total = 1 << 20 // of the first query only
+	data, _ = NewRunCalendar(f).Load(context.Background(), metrics.CalendarPage{DagId: "etl"}, now, false)
+	if !data.Truncated || data.NoMissing == "" {
+		t.Error("a cut-off first query went unnoticed")
 	}
 }
 

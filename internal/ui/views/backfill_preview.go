@@ -20,7 +20,7 @@ type BackfillPreview struct {
 	Active    int                     // id of a backfill of the DAG that has not ended; 0 if none
 	DAGPaused bool
 	Zone      *time.Location // for showing dates
-	Changed   bool           // the runs differ from those the user just confirmed
+	Changed   bool           // the runs differ from those the user confirmed
 }
 
 // SameRuns reports whether two previews list the same runs.
@@ -84,6 +84,8 @@ func (v *BackfillPreviewView) blocked() string {
 		return fmt.Sprintf("Backfill #%d of this DAG has not ended. Airflow allows one at a time.", v.preview.Active)
 	case v.checking:
 		return "Checking that the list is still right..."
+	case v.preview.Changed: // not to be confirmed in place, by a y meant for the old list
+		return "The list has changed since you confirmed it. Press e to preview it again."
 	case len(v.preview.Runs) == 0:
 		return "Nothing to create for these dates."
 	}
@@ -132,9 +134,6 @@ func (v *BackfillPreviewView) render() {
 		fmt.Fprintf(&b, " [::b]y[::-] creates %s, [::b]e[::-] edits, [::b]Esc[::-] cancels\n", runs)
 	}
 	if v.preview != nil {
-		if v.preview.Changed {
-			b.WriteString(" [yellow]The list has changed since you confirmed it. Check it again.[-]\n")
-		}
 		if v.preview.outsideRange() {
 			b.WriteString(" [yellow]Some partitions are of other dates: this DAG runs them on the dates above.[-]\n")
 		}

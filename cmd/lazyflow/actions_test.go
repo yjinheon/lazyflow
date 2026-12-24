@@ -459,6 +459,9 @@ func TestBackfillIsNotCreatedWhenThingsChanged(t *testing.T) {
 			f.layout.DismissModal()
 		}
 		(<-f.posts)() // the second look-up
+		if !c.cancel {
+			f.press(tcell.KeyRune, 'y') // held, or pressed again too soon
+		}
 		select {
 		case <-refreshed: // the last step of a creation
 			_, creations := srv.asked()
@@ -468,6 +471,48 @@ func TestBackfillIsNotCreatedWhenThingsChanged(t *testing.T) {
 		if !strings.Contains(view.GetText(true), c.show) {
 			t.Errorf("%s: %q not in\n%s", name, c.show, view.GetText(true))
 		}
+	}
+}
+
+// The form names the zone its dates are in and reads them as days there.
+func TestBackfillFormUsesTheZoneOfTheDAG(t *testing.T) {
+	for dagId, want := range map[string]struct {
+		zone string
+		loc  *time.Location
+	}{"etl": {"KST", time.Local}, "parts": {"UTC", time.UTC}} {
+		f, srv, a, _ := newBackfillFixture(t)
+		params := layout.BackfillParams{FromDate: "2026-12-01", ToDate: "2026-12-01", MaxActiveRuns: "1", Reprocess: models.ReprocessNone}
+		a.edit(dagId, params)
+		if from := f.app.GetFocus().(*tview.InputField); !strings.Contains(from.GetLabel(), "("+want.zone+")") {
+			t.Errorf("%s: label %q, want %s", dagId, from.GetLabel(), want.zone)
+		}
+		if err := a.submit(dagId, params); err != nil {
+			t.Fatal(err)
+		}
+		view := f.app.GetFocus().(*views.BackfillPreviewView)
+		f.until("the preview", func() bool { return strings.Contains(view.GetText(true), "y creates") })
+		day := time.Date(2026, 12, 1, 0, 0, 0, 0, want.loc).UTC().Format(time.RFC3339)
+		if previews, _ := srv.asked(); len(previews) != 1 || !strings.Contains(previews[0], `"from_date":"`+day+`"`) {
+			t.Errorf("%s: asked %q, want from %s", dagId, previews, day)
+		}
+	}
+}
+
+func TestBackfillProgressCountsOnlyBackfillRuns(t *testing.T) {
+	types := make(chan string, 1)
+	f := newUIFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/dagRuns") {
+			types <- r.URL.Query().Get("run_type")
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"backfills":[{"id":1}]}`))
+	})
+	if _, err := loadBackfills(context.Background(), f.client, "etl"); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-types; got != "backfill" { // others would use up the pages that are read
+		t.Errorf("run_type=%q", got)
 	}
 }
 
@@ -540,6 +585,12 @@ func TestBackfillRequestRejectsWrongInput(t *testing.T) {
 	now := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
 	if req, err := backfillRequest("etl", good, time.UTC, now); err != nil || req.MaxActiveRuns != 2 || req.Conf["a"] != 1.0 {
 		t.Fatalf("%+v %v", req, err)
+	}
+	// 08:00 on the 25th in Seoul, still the 24th in UTC.
+	today := good
+	today.FromDate, today.ToDate = "2026-12-25", "2026-12-25"
+	if _, err := backfillRequest("etl", today, time.Local, time.Date(2026, 12, 24, 23, 0, 0, 0, time.UTC)); err != nil {
+		t.Errorf("today refused: %v", err)
 	}
 	for name, change := range map[string]func(*layout.BackfillParams){
 		"conf":     func(p *layout.BackfillParams) { p.DagRunConf = "{" },

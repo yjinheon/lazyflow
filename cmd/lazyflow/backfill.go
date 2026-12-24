@@ -72,15 +72,20 @@ func (a *backfillActions) location(dagId string) *time.Location {
 }
 
 func (a *backfillActions) edit(dagId string, params layout.BackfillParams) {
-	loc := a.location(dagId)
-	params.Zone = time.Now().In(loc).Format("MST")
+	params.Zone = time.Now().In(a.location(dagId)).Format("MST")
 	a.layout.ShowBackfillModal(dagId, params, func(params layout.BackfillParams) error {
-		req, err := backfillRequest(dagId, params, loc, time.Now())
-		if err == nil {
-			a.preview(req, params, loc)
-		}
-		return err
+		return a.submit(dagId, params)
 	})
+}
+
+// submit previews what was typed into the form, or returns what is wrong with it.
+func (a *backfillActions) submit(dagId string, params layout.BackfillParams) error {
+	loc := a.location(dagId)
+	req, err := backfillRequest(dagId, params, loc, time.Now())
+	if err == nil {
+		a.preview(req, params, loc)
+	}
+	return err
 }
 
 // backfillRequest reads the form. Dates are days in loc.

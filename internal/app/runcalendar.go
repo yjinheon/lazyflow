@@ -119,20 +119,24 @@ func (c *RunCalendar) Load(ctx context.Context, page metrics.CalendarPage, now t
 	}, nil
 }
 
+// unscheduled lists the run types whose run_after is when they were triggered.
+var unscheduled = []string{"manual", "asset_triggered", "asset_materialization"}
+
 // calendarQueries returns the filters that together find the runs of a page.
 func calendarQueries(dag models.DAG, page metrics.CalendarPage, start, end time.Time) []api.ListOptions {
 	if dag.TimetablePartitioned {
 		queries := []api.ListOptions{{RunAfterGte: start, RunAfterLte: end}}
 		if page.Back > 0 {
-			// A partition run by hand is due when it was triggered, not on its date.
-			queries = append(queries, api.ListOptions{RunAfterGte: end, RunTypes: []string{"manual"}})
+			// Partitions run by hand or for an asset are due when they were
+			// triggered, not on their date.
+			queries = append(queries, api.ListOptions{RunAfterGte: end, RunTypes: unscheduled})
 		}
 		return queries
 	}
 	// Runs triggered by an asset, and some by hand, have no logical date.
 	undated := api.ListOptions{RunAfterGte: start, RunAfterLte: end}
 	if _, ok := metrics.CronRunsPerDay(dag.TimetableSummary); ok {
-		undated.RunTypes = []string{"manual", "asset_triggered"}
+		undated.RunTypes = unscheduled
 	}
 	return []api.ListOptions{{LogicalDateGte: start, LogicalDateLte: end}, undated}
 }
@@ -143,7 +147,7 @@ func (c *RunCalendar) findDue(ctx context.Context, dag models.DAGDetails, start,
 	perDay, ok := metrics.CronRunsPerDay(dag.TimetableSummary)
 	switch {
 	case !ok:
-		return nil, "the DAG has no cron schedule"
+		return nil, "they are only looked up for plain cron schedules"
 	case perDay > calendarMaxPerDay:
 		return nil, fmt.Sprintf("the DAG runs more than %d times a day", calendarMaxPerDay)
 	}
