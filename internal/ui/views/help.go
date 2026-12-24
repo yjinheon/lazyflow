@@ -65,6 +65,7 @@ func (v *HelpView) render() {
 	row = v.addSection(row+1, "Backfill Actions")
 	row = v.addBinding(row, "p / u", "Pause / unpause selected backfill")
 	row = v.addBinding(row, "c", "Cancel selected backfill")
+	row = v.addBinding(row, "g", "Calendar of the DAG's runs: v selects a range, b backfills it, [ / ] turn pages")
 
 	row = v.addSection(row+1, "Monitor Tab")
 	row = v.addBinding(row, "[ / ]", "Previous / next time window")

@@ -10,10 +10,11 @@ import (
 	"github.com/yjinheon/lazyflow/pkg/airflow/models"
 )
 
-// BackfillsView is the active page of the "backfills" tab. It contains a
-// left-hand list (Table) and a right-hand detail (TextView).
+// BackfillsView is the "backfills" tab: either a list of backfills (Table) with
+// the selected one's detail (TextView), or a calendar of the DAG's runs.
 type BackfillsView struct {
-	*tview.Flex
+	*tview.Pages
+	calendar   *CalendarView
 	list       *tview.Table
 	detail     *tview.TextView
 	backfills  []models.Backfill
@@ -22,16 +23,17 @@ type BackfillsView struct {
 
 func NewBackfillsView() *BackfillsView {
 	v := &BackfillsView{
-		Flex:   tview.NewFlex().SetDirection(tview.FlexColumn),
-		list:   tview.NewTable(),
-		detail: tview.NewTextView(),
+		Pages:    tview.NewPages(),
+		calendar: NewCalendarView(),
+		list:     tview.NewTable(),
+		detail:   tview.NewTextView(),
 	}
 	v.list.SetBorders(false).SetSelectable(true, false).SetFixed(1, 0)
 	v.list.SetBorder(true).SetTitle(" Backfills ")
 	v.detail.SetBorder(true).SetTitle(" Detail ")
 	v.detail.SetDynamicColors(true).SetScrollable(true)
-	v.AddItem(v.list, 0, 1, true)
-	v.AddItem(v.detail, 0, 1, false)
+	v.AddPage(backfillPageList, tview.NewFlex().AddItem(v.list, 0, 1, true).AddItem(v.detail, 0, 1, false), true, true)
+	v.AddPage(backfillPageCalendar, v.calendar, true, false)
 	v.list.SetSelectionChangedFunc(func(row, _ int) {
 		idx := row - 1 // header offset
 		if idx < 0 || idx >= len(v.backfills) {
@@ -43,6 +45,27 @@ func NewBackfillsView() *BackfillsView {
 	})
 	return v
 }
+
+const (
+	backfillPageList     = "list"
+	backfillPageCalendar = "calendar"
+)
+
+// SetCalendarMode switches between the calendar and the list.
+func (v *BackfillsView) SetCalendarMode(on bool) {
+	if on {
+		v.SwitchToPage(backfillPageCalendar)
+		return
+	}
+	v.SwitchToPage(backfillPageList)
+}
+
+func (v *BackfillsView) IsCalendarMode() bool {
+	name, _ := v.GetFrontPage()
+	return name == backfillPageCalendar
+}
+
+func (v *BackfillsView) Calendar() *CalendarView { return v.calendar }
 
 // noBackfill is reported when the list has nothing to select.
 const noBackfill = -1
@@ -81,7 +104,7 @@ func (v *BackfillsView) UpdateList(bfs []models.Backfill) {
 
 	if len(bfs) == 0 {
 		v.list.SetSelectable(false, false) // see DagListView.setup: header-only loop
-		setEmptyHint(v.list, "No backfills for this DAG. Press b to create one.")
+		setEmptyHint(v.list, "No backfills for this DAG. Press b to create one, or g for a calendar.")
 		if v.onSelected != nil {
 			v.onSelected(noBackfill)
 		}
@@ -127,7 +150,7 @@ func (v *BackfillsView) UpdateDetail(bf *models.Backfill) {
 func (v *BackfillsView) List() *tview.Table { return v.list }
 
 // Root for layout registration.
-func (v *BackfillsView) Root() tview.Primitive { return v.Flex }
+func (v *BackfillsView) Root() tview.Primitive { return v.Pages }
 
 // ---------- helpers ----------
 

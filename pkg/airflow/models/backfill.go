@@ -29,6 +29,25 @@ type Backfill struct {
 // We keep it as an alias so existing call sites keep compiling.
 type BackfillResponse = Backfill
 
+// BackfillRequest is the body of both the dry run and the creation of a
+// backfill, so that a preview always describes what is then created.
+type BackfillRequest struct {
+	DagId         string         `json:"dag_id"`
+	FromDate      time.Time      `json:"from_date"`
+	ToDate        time.Time      `json:"to_date"`
+	Reprocess     string         `json:"reprocess_behavior,omitempty"`
+	MaxActiveRuns int            `json:"max_active_runs,omitempty"`
+	Conf          map[string]any `json:"dag_run_conf,omitempty"` // the server rejects null
+}
+
+// What a backfill does with dates that already have a finished run. It never
+// touches a run that is queued or running.
+const (
+	ReprocessNone      = "none"      // only dates without a run
+	ReprocessFailed    = "failed"    // also dates whose run failed
+	ReprocessCompleted = "completed" // every date
+)
+
 type BackfillCollection struct {
 	Backfills    []Backfill `json:"backfills"`
 	TotalEntries int        `json:"total_entries"`
@@ -46,6 +65,14 @@ type DryRunBackfill struct {
 	LogicalDate   *time.Time `json:"logical_date"`
 	PartitionKey  string     `json:"partition_key"`
 	PartitionDate *time.Time `json:"partition_date"`
+}
+
+// Label names the run by its partition or date.
+func (d DryRunBackfill) Label() string {
+	if d.PartitionKey != "" || d.LogicalDate == nil {
+		return d.PartitionKey
+	}
+	return d.LogicalDate.Format("2006-01-02 15:04 MST")
 }
 
 // State derives a display state. Order matters: paused > completed > running.

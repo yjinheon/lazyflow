@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/yjinheon/lazyflow/pkg/airflow/models"
 )
 
 func newTestClient(t *testing.T, handler http.Handler) (*Client, *httptest.Server) {
@@ -77,7 +79,7 @@ func TestDryRunBackfill_ok(t *testing.T) {
 		],"total_entries":2}`))
 	}))
 	defer srv.Close()
-	got, err := c.DryRunBackfill(context.Background(), map[string]any{"dag_id": "x"})
+	got, err := c.DryRunBackfill(context.Background(), models.BackfillRequest{DagId: "x"})
 	if err != nil {
 		t.Fatalf("DryRun: %v", err)
 	}

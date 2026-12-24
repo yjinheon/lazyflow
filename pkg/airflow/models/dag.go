@@ -19,6 +19,8 @@ type DAG struct {
 	MaxActiveRuns        int       `json:"max_active_runs"`
 	HasImportErrors      bool      `json:"has_import_errors"`
 	BundleName           string    `json:"bundle_name"`
+	// TimetablePartitioned DAGs identify their runs by partition key, not by date.
+	TimetablePartitioned bool `json:"timetable_partitioned"`
 
 	// Populated by the UI layer, not from API directly
 	LastRunState string `json:"-"`
@@ -38,6 +40,26 @@ func (d DAG) DisplayName() string {
 		return d.DagDisplayName
 	}
 	return d.DagId
+}
+
+// DAGDetails is a DAG with what only /dags/{dag_id}/details returns.
+type DAGDetails struct {
+	DAG
+	StartDate *time.Time `json:"start_date"`
+	Timezone  string     `json:"timezone"`
+}
+
+// Location is the zone whose calendar days the DAG's runs belong to. Airflow
+// writes partition keys in UTC, whatever the zone of the schedule.
+func (d DAGDetails) Location() *time.Location {
+	if d.TimetablePartitioned {
+		return time.UTC
+	}
+	loc, err := time.LoadLocation(d.Timezone)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
 }
 
 type DagTag struct {

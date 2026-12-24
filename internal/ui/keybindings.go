@@ -57,6 +57,9 @@ type KeyBindings struct {
 	onRerun           func()
 	onWhy             func()
 	onLogTry          func(delta int)
+	onCalendar        func()
+	onCalendarTurn    func(delta int)
+	onCalendarRefresh func()
 }
 
 func NewKeyBindings(app *tview.Application, l *layout.MainLayout, s *state.Store) *KeyBindings {
@@ -77,6 +80,9 @@ func (kb *KeyBindings) SetOnMonitorPage(fn func())        { kb.onMonitorPage = f
 func (kb *KeyBindings) SetOnRerun(fn func())              { kb.onRerun = fn }
 func (kb *KeyBindings) SetOnWhy(fn func())                { kb.onWhy = fn }
 func (kb *KeyBindings) SetOnLogTry(fn func(int))          { kb.onLogTry = fn }
+func (kb *KeyBindings) SetOnCalendar(fn func())           { kb.onCalendar = fn }
+func (kb *KeyBindings) SetOnCalendarTurn(fn func(int))    { kb.onCalendarTurn = fn }
+func (kb *KeyBindings) SetOnCalendarRefresh(fn func())    { kb.onCalendarRefresh = fn }
 
 // Install registers the global input capture on the tview application.
 func (kb *KeyBindings) Install() {
@@ -151,6 +157,13 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 				}
 				kb.switchToTab("runs")
 				return nil
+			case "backfills":
+				if kb.layout.Backfills().IsCalendarMode() {
+					if !kb.layout.Backfills().Calendar().ClearRange() {
+						kb.showCalendar(false)
+					}
+					return nil
+				}
 			}
 		}
 		kb.app.SetFocus(kb.layout.DagList())
@@ -222,6 +235,8 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 			if kb.onMonitorPage != nil {
 				kb.onMonitorPage()
 			}
+		case "backfills":
+			kb.showCalendar(!kb.layout.Backfills().IsCalendarMode())
 		default:
 			return event
 		}
@@ -265,7 +280,7 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 		}
 		return nil
 	case 'p':
-		if kb.store.ActiveTab() == "backfills" {
+		if kb.onBackfillList() {
 			if id := kb.store.SelectedBackfill(); id > 0 && kb.onBackfillPause != nil {
 				kb.onBackfillPause(id)
 			}
@@ -281,14 +296,14 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 		}
 		return nil
 	case 'c':
-		if kb.store.ActiveTab() == "backfills" {
+		if kb.onBackfillList() {
 			if id := kb.store.SelectedBackfill(); id > 0 && kb.onBackfillCancel != nil {
 				kb.onBackfillCancel(id)
 			}
 		}
 		return nil
 	case 'u':
-		if kb.store.ActiveTab() == "backfills" {
+		if kb.onBackfillList() {
 			if id := kb.store.SelectedBackfill(); id > 0 && kb.onBackfillUnpause != nil {
 				kb.onBackfillUnpause(id)
 			}
@@ -324,6 +339,10 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 	case 'r':
 		if kb.store.ActiveTab() == "monitor" && kb.onMonitorRefresh != nil {
 			kb.onMonitorRefresh()
+			return nil
+		}
+		if kb.store.ActiveTab() == "backfills" && kb.layout.Backfills().IsCalendarMode() && kb.onCalendarRefresh != nil {
+			kb.onCalendarRefresh()
 			return nil
 		}
 		return event
@@ -433,6 +452,24 @@ func (kb *KeyBindings) step(delta int) {
 		if kb.onLogTry != nil {
 			kb.onLogTry(delta)
 		}
+	case "backfills":
+		if kb.onCalendarTurn != nil {
+			kb.onCalendarTurn(delta)
+		}
+	}
+}
+
+// onBackfillList reports whether the list of backfills is on screen, whose
+// selected row the backfill actions apply to.
+func (kb *KeyBindings) onBackfillList() bool {
+	return kb.store.ActiveTab() == "backfills" && !kb.layout.Backfills().IsCalendarMode()
+}
+
+func (kb *KeyBindings) showCalendar(on bool) {
+	kb.layout.Backfills().SetCalendarMode(on)
+	kb.app.SetFocus(kb.layout.ActiveTabPrimitive())
+	if kb.onCalendar != nil {
+		kb.onCalendar()
 	}
 }
 

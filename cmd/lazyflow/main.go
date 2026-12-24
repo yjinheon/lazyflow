@@ -204,9 +204,13 @@ func main() {
 		if n, ok := instanceTotals.Load([2]string{dagId, store.SelectedRun()}); ok {
 			total = n.(int)
 		}
+		run := selectedRun(store)
+		if known, ok := mainLayout.Backfills().Calendar().Run(dagId, run.RunId); ok && run.State == "" {
+			run = known // opened from the calendar, older than the lists
+		}
 		mainLayout.Tasks().UpdateRun(views.RunData{
 			Total:     total,
-			Run:       selectedRun(store),
+			Run:       run,
 			Instances: store.GetTaskInstances(dagId, store.SelectedRun()),
 			Defs:      store.GetTasks(dagId),
 			Critical:  store.GetCriticalPath(),
@@ -453,8 +457,13 @@ func main() {
 
 	// Key hints follow the active tab and whether a DAG is selected.
 	updateHints := func() {
-		tab, hasDAG := store.ActiveTab(), store.SelectedDAG() != ""
-		dispatcher.Post(func() { mainLayout.StatusBar().SetContext(tab, hasDAG) })
+		dispatcher.Post(func() {
+			tab := store.ActiveTab()
+			if tab == "backfills" && mainLayout.Backfills().IsCalendarMode() {
+				tab = "calendar"
+			}
+			mainLayout.StatusBar().SetContext(tab, store.SelectedDAG() != "")
+		})
 	}
 	store.Subscribe(state.EventTabChanged, func(_ any) { updateHints() })
 	store.Subscribe(state.EventDAGSelected, func(_ any) { updateHints() })
@@ -598,6 +607,7 @@ func main() {
 		store.SetCriticalPath(nil)
 		store.SetTaskAverages(nil)
 		mainLayout.Runs().SetLoading()
+		mainLayout.Backfills().Calendar().SetDAG(dagId)
 		if runs := store.GetDAGRuns(dagId); len(runs) > 0 {
 			mainLayout.Runs().Update(runs) // from an earlier visit
 		}
@@ -748,6 +758,31 @@ func main() {
 		},
 	}
 
+	refreshBackfills := func(dagId string) {
+		bfs, err := loadBackfills(context.Background(), client, dagId)
+		if err != nil {
+			log.Printf("[ERROR] ListBackfills: %v", err)
+			return
+		}
+		store.SetBackfills(dagId, bfs)
+	}
+	backfills := &backfillActions{
+		client: client, store: store, post: dispatcher.Post, layout: mainLayout, poller: poller,
+		calendar: app.NewRunCalendar(client),
+	}
+	backfills.refresh = func(dagId string) {
+		refreshBackfills(dagId)
+		fetchRuns(context.Background(), dagId)
+		dispatcher.Post(func() { backfills.SyncCalendar(false) })
+	}
+	mainLayout.Backfills().Calendar().SetOnOpen(func(run models.DAGRun) { openRun(run.RunId, nil) })
+	store.Subscribe(state.EventTabChanged, func(_ any) {
+		dispatcher.Post(func() { backfills.SyncCalendar(false) })
+	})
+	store.Subscribe(state.EventDAGSelected, func(_ any) {
+		dispatcher.Post(func() { backfills.SyncCalendar(false) })
+	})
+
 	// Backfills view selection callback
 	mainLayout.Backfills().SetOnSelected(func(id int) {
 		store.SelectBackfill(id)
@@ -818,38 +853,13 @@ func main() {
 		)
 	})
 
-	kb.SetOnBackfill(func(dagId string) {
-		mainLayout.ShowBackfillModal(dagId, func(params layout.BackfillParams) {
-			go func() {
-				ctx := context.Background()
-				body := map[string]any{
-					"dag_id":    dagId,
-					"from_date": params.FromDate,
-					"to_date":   params.ToDate,
-				}
-				if params.MaxActiveRuns != "" {
-					var n int
-					if _, err := fmt.Sscanf(params.MaxActiveRuns, "%d", &n); err == nil && n > 0 {
-						body["max_active_runs"] = n
-					}
-				}
-				if params.DagRunConf != "" && params.DagRunConf != "{}" {
-					var conf map[string]any
-					if err := json.Unmarshal([]byte(params.DagRunConf), &conf); err == nil {
-						body["dag_run_conf"] = conf
-					}
-				}
-				_, err := client.CreateBackfill(ctx, body)
-				dispatcher.Post(func() {
-					if err != nil {
-						mainLayout.StatusBar().SetError(fmt.Sprintf("Backfill failed: %v", err))
-					} else {
-						mainLayout.StatusBar().SetStatus(fmt.Sprintf("[green]Backfill created for %s[-]", dagId))
-					}
-				})
-			}()
-		})
+	kb.SetOnBackfill(backfills.Open)
+	kb.SetOnCalendar(func() {
+		updateHints()
+		backfills.SyncCalendar(false)
 	})
+	kb.SetOnCalendarTurn(backfills.Turn)
+	kb.SetOnCalendarRefresh(func() { backfills.SyncCalendar(true) })
 
 	kb.SetOnBackfillCancel(func(id int) {
 		mainLayout.ShowBackfillCancelModal(id, func() {
@@ -861,9 +871,7 @@ func main() {
 					return
 				}
 				// Optimistic refresh.
-				if col, err := client.ListBackfills(context.Background(), store.SelectedDAG(), nil); err == nil {
-					store.SetBackfills(store.SelectedDAG(), col.Backfills)
-				}
+				refreshBackfills(store.SelectedDAG())
 			}()
 		})
 	})
@@ -979,19 +987,13 @@ func main() {
 
 		// 2) One-shot fresh fetch so first-entry isn't blank for 5s.
 		fetch := func(ctx context.Context) {
-			col, err := client.ListBackfills(ctx, dagId, nil)
+			bfs, err := loadBackfills(ctx, client, dagId)
 			if err != nil {
-				debugutil.Tag("FZ-bf", "ListBackfills err=%v", err)
+				log.Printf("[ERROR] ListBackfills: %v", err)
 				return
 			}
-			runs, _ := client.GetDAGRuns(ctx, dagId, nil)
-			if runs != nil {
-				for i := range col.Backfills {
-					countBackfillRuns(&col.Backfills[i], runs.DAGRuns)
-				}
-			}
-			bfCache.PutBackfills(dagId, col.Backfills)
-			store.SetBackfills(dagId, col.Backfills)
+			bfCache.PutBackfills(dagId, bfs)
+			store.SetBackfills(dagId, bfs)
 		}
 		go fetch(context.Background())
 
@@ -1040,31 +1042,6 @@ func main() {
 	}
 }
 
-// countBackfillRuns populates the derived fields on bf based on DAG runs
-// whose logical_date falls within [bf.FromDate, bf.ToDate] and whose
-// run_type is "backfill". The field names on DAGRun may differ from Airflow's
-// raw API — use what's defined in models.DAGRun.
-func countBackfillRuns(bf *models.Backfill, runs []models.DAGRun) {
-	bf.TotalRuns = 0
-	bf.CompletedRuns = 0
-	bf.FailedRuns = 0
-	bf.RunningRuns = 0
-	for _, r := range runs {
-		if !inDateRange(r, bf) {
-			continue
-		}
-		bf.TotalRuns++
-		switch r.State {
-		case "success":
-			bf.CompletedRuns++
-		case "failed":
-			bf.FailedRuns++
-		case "running", "queued":
-			bf.RunningRuns++
-		}
-	}
-}
-
 func countDAGActivity(dags []models.DAG) (active, inactive int) {
 	for _, d := range dags {
 		if d.IsPaused {
@@ -1094,18 +1071,6 @@ func windowLabel(d time.Duration) string {
 		return fmt.Sprintf("%dd", hours/24)
 	}
 	return d.String()
-}
-
-func inDateRange(r models.DAGRun, bf *models.Backfill) bool {
-	// Only count backfill-type runs.
-	if r.RunType != "backfill" {
-		return false
-	}
-	// LogicalDate is time.Time (not a pointer); skip zero values.
-	if r.LogicalDate.IsZero() {
-		return false
-	}
-	return !r.LogicalDate.Before(bf.FromDate) && !r.LogicalDate.After(bf.ToDate)
 }
 
 func selectedRun(store *state.Store) models.DAGRun {
