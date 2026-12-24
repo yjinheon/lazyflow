@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"database/sql"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -157,5 +158,70 @@ func TestSQLite_concurrentPutCloseDrains(t *testing.T) {
 	got, ok := reopened.GetDAGRunsHistory("etl", now.Add(-time.Hour), 100)
 	if !ok || len(got) != 20 {
 		t.Fatalf("got len=%d ok=%v", len(got), ok)
+	}
+}
+
+// Mapped task instances share a task_id, so map_index must be part of the key.
+func TestTaskInstances_keepEveryMapIndex(t *testing.T) {
+	start := time.Now().Add(-time.Minute)
+	mapped := []models.TaskInstance{
+		{DagId: "etl", RunId: "r1", TaskId: "collect", MapIndex: 0, State: "success", StartDate: &start},
+		{DagId: "etl", RunId: "r1", TaskId: "collect", MapIndex: 1, State: "failed", StartDate: &start},
+	}
+	for name, c := range map[string]Cache{"sqlite": newTestSQLite(t, 24*time.Hour), "memory": NewMemory(time.Minute)} {
+		t.Run(name, func(t *testing.T) {
+			defer c.Close()
+			c.PutTaskInstances("etl", "r1", mapped)
+			deadline := time.Now().Add(2 * time.Second)
+			for {
+				got, _ := c.GetTaskInstancesHistory("etl", time.Now().Add(-time.Hour), 10)
+				if len(got) == 2 && got[0].MapIndex != got[1].MapIndex {
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("got=%+v, want both map indexes", got)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
+	}
+}
+
+// A v1 cache keyed task instances without map_index; its rows must survive.
+func TestSQLite_migratesV1TaskInstances(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cache.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+CREATE TABLE task_instances (
+  dag_id TEXT NOT NULL, run_id TEXT NOT NULL, task_id TEXT NOT NULL, state TEXT NOT NULL,
+  start_date TEXT, end_date TEXT, queued_at TEXT,
+  duration_ms INTEGER NOT NULL DEFAULT 0, queue_ms INTEGER NOT NULL DEFAULT 0, try_number INTEGER NOT NULL DEFAULT 0,
+  operator TEXT, pool TEXT, queue TEXT, hostname TEXT, updated_at TEXT NOT NULL, raw_json TEXT NOT NULL,
+  PRIMARY KEY (dag_id, run_id, task_id)
+);
+CREATE INDEX idx_task_instances_run ON task_instances (dag_id, run_id);
+INSERT INTO task_instances (dag_id, run_id, task_id, state, start_date, updated_at, raw_json)
+VALUES ('etl', 'r1', 'load', 'success', ?, ?, '{}');`, formatTime(time.Now()), formatTime(time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 { // reopening an already migrated cache is a no-op
+		c, err := NewSQLite(path, Options{Retention: 24 * time.Hour})
+		if err != nil {
+			t.Fatalf("NewSQLite: %v", err)
+		}
+		got, ok := c.GetTaskInstancesHistory("etl", time.Now().Add(-time.Hour), 10)
+		if !ok || len(got) != 1 || got[0].TaskId != "load" || got[0].MapIndex != -1 {
+			t.Fatalf("migrated rows=%+v", got)
+		}
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

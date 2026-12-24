@@ -34,8 +34,18 @@ type BackfillCollection struct {
 	TotalEntries int        `json:"total_entries"`
 }
 
+// DryRunResponse lists the runs a backfill would create.
 type DryRunResponse struct {
-	LogicalDates []string `json:"logical_dates"`
+	Backfills    []DryRunBackfill `json:"backfills"`
+	TotalEntries int              `json:"total_entries"`
+}
+
+// DryRunBackfill identifies one would-be run by date, or by partition for
+// partitioned timetables.
+type DryRunBackfill struct {
+	LogicalDate   *time.Time `json:"logical_date"`
+	PartitionKey  string     `json:"partition_key"`
+	PartitionDate *time.Time `json:"partition_date"`
 }
 
 // State derives a display state. Order matters: paused > completed > running.

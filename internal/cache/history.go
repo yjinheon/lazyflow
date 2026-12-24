@@ -23,13 +23,18 @@ func mergeDAGRuns(existing, incoming []models.DAGRun) []models.DAGRun {
 	return out
 }
 
+type taskKey struct {
+	dagId, runId, taskId string
+	mapIndex             int
+}
+
 func mergeTaskInstances(existing, incoming []models.TaskInstance) []models.TaskInstance {
-	byKey := make(map[string]models.TaskInstance, len(existing)+len(incoming))
+	byKey := make(map[taskKey]models.TaskInstance, len(existing)+len(incoming))
 	for _, ti := range existing {
-		byKey[ti.DagId+"/"+ti.RunId+"/"+ti.TaskId] = ti
+		byKey[taskKey{ti.DagId, ti.RunId, ti.TaskId, ti.MapIndex}] = ti
 	}
 	for _, ti := range incoming {
-		byKey[ti.DagId+"/"+ti.RunId+"/"+ti.TaskId] = ti
+		byKey[taskKey{ti.DagId, ti.RunId, ti.TaskId, ti.MapIndex}] = ti
 	}
 	out := make([]models.TaskInstance, 0, len(byKey))
 	for _, ti := range byKey {
