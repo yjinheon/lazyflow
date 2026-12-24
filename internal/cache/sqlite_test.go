@@ -171,6 +171,9 @@ func TestTaskInstances_keepEveryMapIndex(t *testing.T) {
 	for name, c := range map[string]Cache{"sqlite": newTestSQLite(t, 24*time.Hour), "memory": NewMemory(time.Minute)} {
 		t.Run(name, func(t *testing.T) {
 			defer c.Close()
+			c.PutTaskInstances("etl", "r1", []models.TaskInstance{ // not expanded yet
+				{DagId: "etl", RunId: "r1", TaskId: "collect", MapIndex: -1, StartDate: &start},
+			})
 			c.PutTaskInstances("etl", "r1", mapped)
 			deadline := time.Now().Add(2 * time.Second)
 			for {
@@ -219,6 +222,12 @@ VALUES ('etl', 'r1', 'load', 'success', ?, ?, '{}');`, formatTime(time.Now()), f
 		got, ok := c.GetTaskInstancesHistory("etl", time.Now().Add(-time.Hour), 10)
 		if !ok || len(got) != 1 || got[0].TaskId != "load" || got[0].MapIndex != -1 {
 			t.Fatalf("migrated rows=%+v", got)
+		}
+		var indexes int
+		if err := c.(*sqliteCache).db.QueryRow(
+			`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'task_instances' AND name LIKE 'idx_%'`,
+		).Scan(&indexes); err != nil || indexes != 2 {
+			t.Fatalf("indexes=%d err=%v, want both rebuilt", indexes, err)
 		}
 		if err := c.Close(); err != nil {
 			t.Fatal(err)
