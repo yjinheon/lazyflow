@@ -17,7 +17,8 @@ func ComputeCriticalPath(tasks []models.Task, tis []models.TaskInstance, now tim
 
 	durByID := make(map[string]time.Duration, len(tis))
 	for _, ti := range tis {
-		durByID[ti.TaskId] = effectiveDuration(ti, now)
+		// A mapped task holds up its downstream until its slowest instance ends.
+		durByID[ti.TaskId] = max(durByID[ti.TaskId], effectiveDuration(ti, now))
 	}
 
 	tByID := make(map[string]models.Task, len(tasks))

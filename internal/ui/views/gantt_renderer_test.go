@@ -123,6 +123,13 @@ func TestRunGanttView(t *testing.T) {
 		t.Fatalf("24h window:\n%s", screen)
 	}
 
+	// A mouse click lands on the bar column; the next arrow must not skip a row.
+	v.table.Select(1, 2)
+	v.table.InputHandler()(tcell.NewEventKey(tcell.KeyDown, 0, tcell.ModNone), nil)
+	if row, _ := v.table.GetSelection(); row != 2 {
+		t.Errorf("Down after a click on row 1 went to row %d", row)
+	}
+
 	// The cursor follows its DAG when a shorter window drops the row above it.
 	v.table.Select(2, 0)
 	v.CycleWindow(-1)

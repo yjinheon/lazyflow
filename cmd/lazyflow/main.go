@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -85,16 +86,22 @@ func main() {
 	// Lookback window for the cluster KPI bar.
 	rollupWindow := app.ParseDuration(cfg.UI.RollupWindow, 168*time.Hour)
 
-	runWindow := app.NewRunWindow(client.GetAllDAGRuns, rollupWindow)
+	runWindow := app.NewRunWindow(client.GetAllDAGRuns, max(rollupWindow, views.GanttSpan))
 
 	// ---------- Fetchers (shared by selection, polling and F5) ----------
 
 	fetchDAGs := func(ctx context.Context) {
-		dags, err := client.GetDAGs(ctx, &api.ListOptions{Limit: 100})
+		dags, _, err := api.FetchPages(10, func(offset int) ([]models.DAG, int, error) {
+			col, err := client.GetDAGs(ctx, &api.ListOptions{Limit: api.PageSize, Offset: offset})
+			if err != nil {
+				return nil, 0, err
+			}
+			return col.DAGs, col.TotalEntries, nil
+		})
 		if err != nil {
 			return
 		}
-		store.SetDAGs(dags.DAGs)
+		store.SetDAGs(dags)
 	}
 	// fetchRollup refreshes the latest run state of every DAG in the window.
 	fetchRollup := func(ctx context.Context) {
@@ -104,10 +111,13 @@ func main() {
 			return
 		}
 		if synced.Truncated {
-			log.Printf("[ERROR] run window truncated to %d runs, window=%s", len(synced.Runs), rollupWindow)
+			log.Printf("[ERROR] run window truncated to %d runs", len(synced.Runs))
 		}
 		cacheDAGRunsByDAG(bfCache, synced.Changed)
-		store.SetDAGStateRollup(metrics.RollupLatestState(synced.Runs))
+		// The window also holds what the gantt needs; the KPIs keep to their own.
+		since := time.Now().Add(-rollupWindow)
+		store.SetDAGStateRollup(metrics.RollupLatestState(slices.DeleteFunc(slices.Clone(synced.Runs),
+			func(r models.DAGRun) bool { return r.RunAfter.Before(since) && r.State != "running" })))
 		store.SetRecentRuns(synced.Runs, synced.Truncated)
 	}
 	fetchHealth := func(ctx context.Context) {
@@ -133,14 +143,29 @@ func main() {
 		bfCache.PutDAGRuns(dagId, runs.DAGRuns)
 		store.SetDAGRuns(dagId, runs.DAGRuns)
 	}
+	// listTaskInstances reads up to maxPages; opts carries everything but paging.
+	listTaskInstances := func(ctx context.Context, dagId, runId string, maxPages int, opts api.ListOptions) ([]models.TaskInstance, int, error) {
+		opts.Limit = api.PageSize
+		return api.FetchPages(maxPages, func(offset int) ([]models.TaskInstance, int, error) {
+			opts.Offset = offset
+			col, err := client.GetTaskInstances(ctx, dagId, runId, &opts)
+			if err != nil {
+				return nil, 0, err
+			}
+			return col.TaskInstances, col.TotalEntries, nil
+		})
+	}
+	var instanceTotals sync.Map // {dagId, runId} → int
 	fetchTaskInstances := func(ctx context.Context, dagId, runId string) {
-		ti, err := client.GetTaskInstances(ctx, dagId, runId, &api.ListOptions{Limit: 100})
+		// Five pages: this polls every couple of seconds through a 10 req/s limiter.
+		tis, total, err := listTaskInstances(ctx, dagId, runId, 5, api.ListOptions{})
 		if err != nil {
 			log.Printf("[ERROR] GetTaskInstances: %v", err)
 			return
 		}
-		bfCache.PutTaskInstances(dagId, runId, ti.TaskInstances)
-		store.SetTaskInstances(dagId, runId, ti.TaskInstances)
+		instanceTotals.Store([2]string{dagId, runId}, total)
+		bfCache.PutTaskInstances(dagId, runId, tis)
+		store.SetTaskInstances(dagId, runId, tis)
 	}
 
 	// loadTaskHistory caches a DAG's recent task instances once per session, so
@@ -150,33 +175,32 @@ func main() {
 		if _, done := historyLoaded.LoadOrStore(dagId, struct{}{}); done {
 			return
 		}
-		for page := range 3 {
-			ti, err := client.GetTaskInstances(ctx, dagId, "~", &api.ListOptions{
-				Limit: 100, Offset: page * 100, OrderBy: "-start_date",
-				StartDateGte: time.Now().Add(-taskHistoryWindow),
-			})
-			if err != nil {
-				log.Printf("[ERROR] task history %s: %v", dagId, err)
-				historyLoaded.Delete(dagId) // retry on the next run selection
-				return
-			}
-			byRun := map[string][]models.TaskInstance{}
-			for _, t := range ti.TaskInstances {
-				byRun[t.RunId] = append(byRun[t.RunId], t)
-			}
-			for runId, tis := range byRun {
-				bfCache.PutTaskInstances(dagId, runId, tis)
-			}
-			if len(ti.TaskInstances) < 100 {
-				return
-			}
+		tis, _, err := listTaskInstances(ctx, dagId, "~", 3, api.ListOptions{
+			OrderBy: "-start_date", StartDateGte: time.Now().Add(-taskHistoryWindow),
+		})
+		if err != nil {
+			log.Printf("[ERROR] task history %s: %v", dagId, err)
+			historyLoaded.Delete(dagId) // retry on the next run selection
+			return
+		}
+		byRun := map[string][]models.TaskInstance{}
+		for _, t := range tis {
+			byRun[t.RunId] = append(byRun[t.RunId], t)
+		}
+		for runId, tis := range byRun {
+			bfCache.PutTaskInstances(dagId, runId, tis)
 		}
 	}
 
 	// renderRun redraws the run dashboard from the store. UI goroutine only.
 	renderRun := func() {
 		dagId := store.SelectedDAG()
+		total := 0
+		if n, ok := instanceTotals.Load([2]string{dagId, store.SelectedRun()}); ok {
+			total = n.(int)
+		}
 		mainLayout.Tasks().UpdateRun(views.RunData{
+			Total:     total,
 			Run:       selectedRun(store),
 			Instances: store.GetTaskInstances(dagId, store.SelectedRun()),
 			Defs:      store.GetTasks(dagId),
@@ -383,6 +407,11 @@ func main() {
 	})
 	mainLayout.Gantt().SetOnSelected(func(dagId string) {
 		mainLayout.HideGantt()
+		// Runs outlive their DAG: a removed DAG has history but nothing to open.
+		if !slices.ContainsFunc(store.GetDAGs(), func(d models.DAG) bool { return d.DagId == dagId }) {
+			mainLayout.StatusBar().SetError(dagId + " is no longer in the DAG list")
+			return
+		}
 		mainLayout.DagList().Choose(dagId)
 		mainLayout.SwitchTab("runs")
 		store.SetActiveTab("runs")
