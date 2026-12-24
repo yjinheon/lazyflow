@@ -23,25 +23,24 @@ func (c *Client) ListBackfills(ctx context.Context, dagId string, opts *ListOpti
 }
 
 func (c *Client) CancelBackfill(ctx context.Context, id int) error {
-	endpoint := fmt.Sprintf("%s/%d", endpointBackfills, id)
-	return c.delete(ctx, endpoint)
+	return c.backfillAction(ctx, id, "cancel")
 }
 
 func (c *Client) PauseBackfill(ctx context.Context, id int) error {
-	endpoint := fmt.Sprintf("%s/%d", endpointBackfills, id)
-	var out models.Backfill
-	return c.patch(ctx, endpoint, map[string]any{"is_paused": true}, &out)
+	return c.backfillAction(ctx, id, "pause")
 }
 
 func (c *Client) UnpauseBackfill(ctx context.Context, id int) error {
-	endpoint := fmt.Sprintf("%s/%d", endpointBackfills, id)
-	var out models.Backfill
-	return c.patch(ctx, endpoint, map[string]any{"is_paused": false}, &out)
+	return c.backfillAction(ctx, id, "unpause")
+}
+
+func (c *Client) backfillAction(ctx context.Context, id int, action string) error {
+	return c.put(ctx, fmt.Sprintf("%s/%d/%s", endpointBackfills, id, action), nil, nil)
 }
 
 func (c *Client) DryRunBackfill(ctx context.Context, body map[string]any) (*models.DryRunResponse, error) {
 	var out models.DryRunResponse
-	if err := c.post(ctx, endpointBackfills+"/dryRun", body, &out); err != nil {
+	if err := c.post(ctx, endpointBackfills+"/dry_run", body, &out); err != nil {
 		return nil, fmt.Errorf("dry run: %w", err)
 	}
 	return &out, nil

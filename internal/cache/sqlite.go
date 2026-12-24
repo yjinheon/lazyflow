@@ -53,10 +53,21 @@ CREATE TABLE IF NOT EXISTS dag_runs (
   PRIMARY KEY (dag_id, run_id)
 );
 
+CREATE INDEX IF NOT EXISTS idx_dag_runs_dag_time
+  ON dag_runs (dag_id, run_after DESC);
+
+CREATE INDEX IF NOT EXISTS idx_dag_runs_time
+  ON dag_runs (run_after DESC);
+
+INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (1, datetime('now'));
+`
+
+const taskInstancesSchema = `
 CREATE TABLE IF NOT EXISTS task_instances (
   dag_id TEXT NOT NULL,
   run_id TEXT NOT NULL,
   task_id TEXT NOT NULL,
+  map_index INTEGER NOT NULL DEFAULT -1,
   state TEXT NOT NULL,
   start_date TEXT,
   end_date TEXT,
@@ -70,22 +81,29 @@ CREATE TABLE IF NOT EXISTS task_instances (
   hostname TEXT,
   updated_at TEXT NOT NULL,
   raw_json TEXT NOT NULL,
-  PRIMARY KEY (dag_id, run_id, task_id)
+  PRIMARY KEY (dag_id, run_id, task_id, map_index)
 );
-
-CREATE INDEX IF NOT EXISTS idx_dag_runs_dag_time
-  ON dag_runs (dag_id, run_after DESC);
-
-CREATE INDEX IF NOT EXISTS idx_dag_runs_time
-  ON dag_runs (run_after DESC);
 
 CREATE INDEX IF NOT EXISTS idx_task_instances_dag_time
   ON task_instances (dag_id, start_date DESC);
 
 CREATE INDEX IF NOT EXISTS idx_task_instances_run
   ON task_instances (dag_id, run_id);
+`
 
-INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (1, datetime('now'));
+// taskInstancesV2 rebuilds the v1 table, whose key lacked map_index and so kept
+// only one instance per mapped task. Dropping the old table drops its indexes.
+const taskInstancesV2 = `
+ALTER TABLE task_instances RENAME TO task_instances_v1;
+` + taskInstancesSchema + `
+INSERT INTO task_instances (
+  dag_id, run_id, task_id, state, start_date, end_date, queued_at, duration_ms, queue_ms,
+  try_number, operator, pool, queue, hostname, updated_at, raw_json
+) SELECT
+  dag_id, run_id, task_id, state, start_date, end_date, queued_at, duration_ms, queue_ms,
+  try_number, operator, pool, queue, hostname, updated_at, raw_json
+FROM task_instances_v1;
+DROP TABLE task_instances_v1;
 `
 
 type writeKind int
@@ -168,7 +186,32 @@ func (c *sqliteCache) init() error {
 	if _, err := c.db.Exec(sqliteSchema); err != nil {
 		return fmt.Errorf("sqlite schema: %w", err)
 	}
+	if err := c.migrateTaskInstances(); err != nil {
+		return fmt.Errorf("sqlite task_instances schema: %w", err)
+	}
 	return c.cleanup(context.Background(), time.Now())
+}
+
+func (c *sqliteCache) migrateTaskInstances() error {
+	var columns, mapIndex int
+	if err := c.db.QueryRow(
+		`SELECT COUNT(*), COALESCE(SUM(name = 'map_index'), 0) FROM pragma_table_info('task_instances')`,
+	).Scan(&columns, &mapIndex); err != nil {
+		return err
+	}
+	script := taskInstancesSchema
+	if columns > 0 && mapIndex == 0 {
+		script = taskInstancesV2
+	}
+	tx, err := c.db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(script + `INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (2, datetime('now'));`); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
 
 func (c *sqliteCache) GetBackfills(dagId string) ([]models.Backfill, bool) {
@@ -264,7 +307,7 @@ func (c *sqliteCache) PutTaskInstances(dagId, runId string, tasks []models.TaskI
 func (c *sqliteCache) GetTaskInstancesHistory(dagId string, since time.Time, limit int) ([]models.TaskInstance, bool) {
 	args := []any{dagId, formatTime(since)}
 	q := `
-SELECT dag_id, run_id, task_id, state, start_date, end_date, queued_at, duration_ms, try_number, operator, pool, queue, hostname
+SELECT dag_id, run_id, task_id, map_index, state, start_date, end_date, queued_at, duration_ms, try_number, operator, pool, queue, hostname
 FROM task_instances
 WHERE dag_id = ? AND COALESCE(start_date, updated_at) >= ?
 ORDER BY COALESCE(start_date, updated_at) DESC`
@@ -286,7 +329,7 @@ ORDER BY COALESCE(start_date, updated_at) DESC`
 			durationMS                      int64
 			operator, pool, queue, hostname sql.NullString
 		)
-		if err := rows.Scan(&ti.DagId, &ti.RunId, &ti.TaskId, &ti.State, &start, &end, &queued, &durationMS, &ti.TryNumber, &operator, &pool, &queue, &hostname); err != nil {
+		if err := rows.Scan(&ti.DagId, &ti.RunId, &ti.TaskId, &ti.MapIndex, &ti.State, &start, &end, &queued, &durationMS, &ti.TryNumber, &operator, &pool, &queue, &hostname); err != nil {
 			return nil, false
 		}
 		ti.StartDate = parseTimePtr(start)
@@ -501,10 +544,10 @@ ON CONFLICT(dag_id, run_id) DO UPDATE SET
 func insertTaskInstances(ctx context.Context, tx *sql.Tx, dagId, runId string, tasks []models.TaskInstance) error {
 	stmt, err := tx.PrepareContext(ctx, `
 INSERT INTO task_instances (
-  dag_id, run_id, task_id, state, start_date, end_date, queued_at, duration_ms, queue_ms,
+  dag_id, run_id, task_id, map_index, state, start_date, end_date, queued_at, duration_ms, queue_ms,
   try_number, operator, pool, queue, hostname, updated_at, raw_json
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(dag_id, run_id, task_id) DO UPDATE SET
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(dag_id, run_id, task_id, map_index) DO UPDATE SET
   state=excluded.state, start_date=excluded.start_date, end_date=excluded.end_date,
   queued_at=excluded.queued_at, duration_ms=excluded.duration_ms, queue_ms=excluded.queue_ms,
   try_number=excluded.try_number, operator=excluded.operator, pool=excluded.pool,
@@ -524,7 +567,7 @@ ON CONFLICT(dag_id, run_id, task_id) DO UPDATE SET
 			rid = ti.RunId
 		}
 		raw, _ := json.Marshal(ti)
-		if _, err := stmt.ExecContext(ctx, did, rid, ti.TaskId, ti.State, formatTimePtr(ti.StartDate), formatTimePtr(ti.EndDate), formatTimePtr(ti.QueuedDttm), taskDuration(ti).Milliseconds(), queueDuration(ti).Milliseconds(), ti.TryNumber, ti.Operator, ti.Pool, ti.Queue, ti.Hostname, formatTime(time.Now()), string(raw)); err != nil {
+		if _, err := stmt.ExecContext(ctx, did, rid, ti.TaskId, ti.MapIndex, ti.State, formatTimePtr(ti.StartDate), formatTimePtr(ti.EndDate), formatTimePtr(ti.QueuedDttm), taskDuration(ti).Milliseconds(), queueDuration(ti).Milliseconds(), ti.TryNumber, ti.Operator, ti.Pool, ti.Queue, ti.Hostname, formatTime(time.Now()), string(raw)); err != nil {
 			return err
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -40,62 +41,48 @@ func TestListBackfills_ok(t *testing.T) {
 	}
 }
 
-func TestCancelBackfill_ok(t *testing.T) {
+// Airflow 3 controls a backfill through PUT /backfills/{id}/{action}.
+func TestBackfillActions(t *testing.T) {
+	var got []string
 	c, srv := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodDelete {
-			t.Fatalf("method=%s", r.Method)
-		}
-		if !strings.HasSuffix(r.URL.Path, "/backfills/42") {
-			t.Fatalf("path=%s", r.URL.Path)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer srv.Close()
-	if err := c.CancelBackfill(context.Background(), 42); err != nil {
-		t.Fatalf("CancelBackfill: %v", err)
-	}
-}
-
-func TestPauseUnpauseBackfill(t *testing.T) {
-	calls := []map[string]any{}
-	c, srv := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPatch {
-			t.Fatalf("method=%s", r.Method)
-		}
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		calls = append(calls, body)
-		w.WriteHeader(http.StatusOK)
+		got = append(got, r.Method+" "+r.URL.Path)
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": 7})
 	}))
 	defer srv.Close()
-	if err := c.PauseBackfill(context.Background(), 7); err != nil {
-		t.Fatalf("Pause: %v", err)
+
+	ctx := context.Background()
+	for _, action := range []func(context.Context, int) error{c.PauseBackfill, c.UnpauseBackfill, c.CancelBackfill} {
+		if err := action(ctx, 7); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := c.UnpauseBackfill(context.Background(), 7); err != nil {
-		t.Fatalf("Unpause: %v", err)
+	want := []string{
+		"PUT /api/v2/backfills/7/pause",
+		"PUT /api/v2/backfills/7/unpause",
+		"PUT /api/v2/backfills/7/cancel",
 	}
-	if len(calls) != 2 || calls[0]["is_paused"] != true || calls[1]["is_paused"] != false {
-		t.Fatalf("calls=%+v", calls)
+	if !slices.Equal(got, want) {
+		t.Fatalf("requests=%q, want %q", got, want)
 	}
 }
 
 func TestDryRunBackfill_ok(t *testing.T) {
 	c, srv := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			t.Fatalf("method=%s", r.Method)
+		if got := r.Method + " " + r.URL.Path; got != "POST /api/v2/backfills/dry_run" {
+			t.Errorf("request=%q", got)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"logical_dates": []string{"2026-05-01", "2026-05-02"},
-		})
+		_, _ = w.Write([]byte(`{"backfills":[
+			{"logical_date":"2026-05-01T00:00:00Z","partition_key":null,"partition_date":null},
+			{"logical_date":null,"partition_key":"2026-05-02","partition_date":"2026-05-02T00:00:00Z"}
+		],"total_entries":2}`))
 	}))
 	defer srv.Close()
 	got, err := c.DryRunBackfill(context.Background(), map[string]any{"dag_id": "x"})
 	if err != nil {
 		t.Fatalf("DryRun: %v", err)
 	}
-	if len(got.LogicalDates) != 2 {
-		t.Fatalf("dates=%v", got.LogicalDates)
+	if len(got.Backfills) != 2 || got.Backfills[0].LogicalDate == nil || got.Backfills[1].PartitionKey != "2026-05-02" {
+		t.Fatalf("dry run=%+v", got)
 	}
 }
 

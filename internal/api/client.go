@@ -93,8 +93,11 @@ type ListOptions struct {
 	OrderBy string
 	// State filters dag runs by a single state (e.g. "running"). Empty = no filter.
 	State string
-	// LogicalDateGte filters dag runs to logical_date >= this instant. Zero = no filter.
-	LogicalDateGte time.Time
+	// RunAfterGte filters dag runs to run_after >= this instant. Zero = no filter.
+	// Prefer it over logical_date, which is null for asset-triggered runs.
+	RunAfterGte time.Time
+	// UpdatedAtGte filters dag runs to those changed since this instant. Zero = no filter.
+	UpdatedAtGte time.Time
 }
 
 func (o *ListOptions) apply(q url.Values) {
@@ -113,8 +116,11 @@ func (o *ListOptions) apply(q url.Values) {
 	if o.State != "" {
 		q.Set("state", o.State)
 	}
-	if !o.LogicalDateGte.IsZero() {
-		q.Set("logical_date_gte", o.LogicalDateGte.UTC().Format(time.RFC3339))
+	if !o.RunAfterGte.IsZero() {
+		q.Set("run_after_gte", o.RunAfterGte.UTC().Format(time.RFC3339))
+	}
+	if !o.UpdatedAtGte.IsZero() {
+		q.Set("updated_at_gte", o.UpdatedAtGte.UTC().Format(time.RFC3339))
 	}
 }
 
@@ -236,6 +242,7 @@ func (c *Client) GetTasks(ctx context.Context, dagId string) (*models.TaskCollec
 	if err := c.get(ctx, endpoint, nil, &out); err != nil {
 		return nil, err
 	}
+	models.LinkUpstream(out.Tasks)
 	return &out, nil
 }
 
@@ -252,8 +259,9 @@ func (c *Client) GetTaskInstances(ctx context.Context, dagId, runId string, opts
 
 // ---------- Task Logs ----------
 
-// GetTaskLogs fetches logs for a task instance. tryNumber defaults to 1 if <= 0.
-func (c *Client) GetTaskLogs(ctx context.Context, dagId, runId, taskId string, tryNumber int) (string, error) {
+// GetTaskLogs fetches one try's log. mapIndex is -1 for unmapped tasks, and
+// tryNumber defaults to 1 if <= 0.
+func (c *Client) GetTaskLogs(ctx context.Context, dagId, runId, taskId string, mapIndex, tryNumber int) (string, error) {
 	debugutil.Tag("FZ-api", "GET TaskLogs waitRateLimiter")
 	tWait := time.Now()
 	<-c.rateLimiter
@@ -268,7 +276,7 @@ func (c *Client) GetTaskLogs(ctx context.Context, dagId, runId, taskId string, t
 	}
 
 	endpoint := fmt.Sprintf(EndpointTaskLogs, dagId, runId, taskId, tryNumber)
-	reqURL := c.baseURL + endpoint
+	reqURL := fmt.Sprintf("%s%s?map_index=%d", c.baseURL, endpoint, mapIndex)
 
 	req, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil)
 	if err != nil {
@@ -443,61 +451,43 @@ func (c *Client) CreateBackfill(ctx context.Context, body map[string]any) (*mode
 // ---------- internal helpers ----------
 
 func (c *Client) post(ctx context.Context, endpoint string, body any, out any) error {
-	<-c.rateLimiter
-
-	if err := c.ensureToken(); err != nil {
-		return err
-	}
-
-	jsonBody, err := json.Marshal(body)
-	if err != nil {
-		return fmt.Errorf("marshal body: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "POST", c.baseURL+endpoint, bytes.NewReader(jsonBody))
-	if err != nil {
-		return fmt.Errorf("create request: %w", err)
-	}
-	c.setAuth(req)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("execute request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return c.readError(resp)
-	}
-
-	if out != nil {
-		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-			return fmt.Errorf("decode response: %w", err)
-		}
-	}
-	return nil
+	return c.send(ctx, http.MethodPost, endpoint, body, out)
 }
 
 func (c *Client) patch(ctx context.Context, endpoint string, body any, out any) error {
+	return c.send(ctx, http.MethodPatch, endpoint, body, out)
+}
+
+func (c *Client) put(ctx context.Context, endpoint string, body any, out any) error {
+	return c.send(ctx, http.MethodPut, endpoint, body, out)
+}
+
+// send issues a write request. A nil body sends no payload; a nil out discards
+// the response.
+func (c *Client) send(ctx context.Context, method, endpoint string, body any, out any) error {
 	<-c.rateLimiter
 
 	if err := c.ensureToken(); err != nil {
 		return err
 	}
 
-	jsonBody, err := json.Marshal(body)
-	if err != nil {
-		return fmt.Errorf("marshal body: %w", err)
+	var payload io.Reader
+	if body != nil {
+		jsonBody, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("marshal body: %w", err)
+		}
+		payload = bytes.NewReader(jsonBody)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "PATCH", c.baseURL+endpoint, bytes.NewReader(jsonBody))
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+endpoint, payload)
 	if err != nil {
 		return fmt.Errorf("create request: %w", err)
 	}
 	c.setAuth(req)
-	req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.httpClient.Do(req)
@@ -514,31 +504,6 @@ func (c *Client) patch(ctx context.Context, endpoint string, body any, out any) 
 		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 			return fmt.Errorf("decode response: %w", err)
 		}
-	}
-	return nil
-}
-
-func (c *Client) delete(ctx context.Context, endpoint string) error {
-	<-c.rateLimiter
-
-	if err := c.ensureToken(); err != nil {
-		return err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.baseURL+endpoint, nil)
-	if err != nil {
-		return fmt.Errorf("create request: %w", err)
-	}
-	c.setAuth(req)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("execute request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 300 {
-		return c.readError(resp)
 	}
 	return nil
 }

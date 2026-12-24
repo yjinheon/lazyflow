@@ -82,6 +82,63 @@ func main() {
 	// Lookback window for the cluster KPI bar.
 	rollupWindow := app.ParseDuration(cfg.UI.RollupWindow, 168*time.Hour)
 
+	runWindow := app.NewRunWindow(client.GetAllDAGRuns, rollupWindow)
+
+	// ---------- Fetchers (shared by selection, polling and F5) ----------
+
+	fetchDAGs := func(ctx context.Context) {
+		dags, err := client.GetDAGs(ctx, &api.ListOptions{Limit: 100})
+		if err != nil {
+			return
+		}
+		store.SetDAGs(dags.DAGs)
+	}
+	// fetchRollup refreshes the latest run state of every DAG in the window.
+	fetchRollup := func(ctx context.Context) {
+		synced, err := runWindow.Sync(ctx, time.Now())
+		if err != nil {
+			log.Printf("[ERROR] run window sync: %v", err)
+			return
+		}
+		if synced.Truncated {
+			log.Printf("[ERROR] run window truncated to %d runs, window=%s", len(synced.Runs), rollupWindow)
+		}
+		cacheDAGRunsByDAG(bfCache, synced.Changed)
+		store.SetDAGStateRollup(metrics.RollupLatestState(synced.Runs))
+	}
+	fetchHealth := func(ctx context.Context) {
+		h, err := client.GetHealth(ctx)
+		if err != nil {
+			return
+		}
+		store.SetHealth(h)
+	}
+	fetchPools := func(ctx context.Context) {
+		pools, err := client.ListPools(ctx, &api.ListOptions{Limit: 100})
+		if err != nil {
+			return
+		}
+		store.SetPools(pools.Pools)
+	}
+	fetchRuns := func(ctx context.Context, dagId string) {
+		runs, err := client.GetDAGRuns(ctx, dagId, &api.ListOptions{Limit: 50, OrderBy: "-start_date"})
+		if err != nil {
+			log.Printf("[ERROR] GetDAGRuns: %v", err)
+			return
+		}
+		bfCache.PutDAGRuns(dagId, runs.DAGRuns)
+		store.SetDAGRuns(dagId, runs.DAGRuns)
+	}
+	fetchTaskInstances := func(ctx context.Context, dagId, runId string) {
+		ti, err := client.GetTaskInstances(ctx, dagId, runId, &api.ListOptions{Limit: 100})
+		if err != nil {
+			log.Printf("[ERROR] GetTaskInstances: %v", err)
+			return
+		}
+		bfCache.PutTaskInstances(dagId, runId, ti.TaskInstances)
+		store.SetTaskInstances(dagId, runId, ti.TaskInstances)
+	}
+
 	// Top KPI cards double as DAG-list filter tabs.
 	mainLayout.KpiBar().SetOnSelected(func(filter string) {
 		mainLayout.DagList().SetFilter(filter)
@@ -352,18 +409,7 @@ func main() {
 			}
 		}
 
-		// Fetch runs (immediate)
-		go func() {
-			ctx := context.Background()
-			runs, err := client.GetDAGRuns(ctx, dagId, &api.ListOptions{Limit: 50, OrderBy: "-start_date"})
-			if err != nil {
-				log.Printf("[ERROR] GetDAGRuns: %v", err)
-				return
-			}
-			log.Printf("[DATA] DAGRuns fetched: %d runs for %s", len(runs.DAGRuns), dagId)
-			bfCache.PutDAGRuns(dagId, runs.DAGRuns)
-			store.SetDAGRuns(dagId, runs.DAGRuns)
-		}()
+		go fetchRuns(context.Background(), dagId)
 
 		// Fetch lineage
 		go func() {
@@ -410,19 +456,7 @@ func main() {
 		store.SetActiveTab("tasks")
 		tviewApp.SetFocus(mainLayout.ActiveTabPrimitive())
 
-		go func() {
-			ctx := context.Background()
-			ti, err := client.GetTaskInstances(ctx, dagId, runId, &api.ListOptions{Limit: 100})
-			if err != nil {
-				log.Printf("[ERROR] GetTaskInstances: %v", err)
-				return
-			}
-			log.Printf("[DATA] TaskInstances fetched: %d tasks for %s/%s", len(ti.TaskInstances), dagId, runId)
-			bfCache.PutTaskInstances(dagId, runId, ti.TaskInstances)
-			store.SetTaskInstances(dagId, runId, ti.TaskInstances)
-			cp := views.ComputeCriticalPath(store.GetTasks(dagId), ti.TaskInstances, time.Now())
-			store.SetCriticalPath(cp)
-		}()
+		go fetchTaskInstances(context.Background(), dagId, runId)
 		if len(store.GetTasks(dagId)) == 0 {
 			go func() {
 				ctx := context.Background()
@@ -451,7 +485,11 @@ func main() {
 		}
 
 		fetchLogs := func(ctx context.Context) {
-			logs, err := client.GetTaskLogs(ctx, dagId, runId, taskId, 1)
+			ti, ok := models.PickInstance(store.GetTaskInstances(dagId, runId), taskId)
+			if !ok {
+				ti.MapIndex = -1
+			}
+			logs, err := client.GetTaskLogs(ctx, dagId, runId, taskId, ti.MapIndex, ti.TryNumber)
 			if err != nil {
 				log.Printf("[ERROR] GetTaskLogs: %v", err)
 				dispatcher.Post(func() {
@@ -472,14 +510,7 @@ func main() {
 		mainLayout.Execution().SetLogMessage("Loading logs...")
 		go fetchLogs(context.Background())
 
-		running := false
-		for _, ti := range store.GetTaskInstances(dagId, runId) {
-			if ti.TaskId == taskId && ti.State == "running" {
-				running = true
-				break
-			}
-		}
-		if running {
+		if ti, _ := models.PickInstance(store.GetTaskInstances(dagId, runId), taskId); ti.State == "running" {
 			poller.Restart("exec-logs", 5*time.Second, fetchLogs)
 		} else {
 			poller.StopSub("exec-logs")
@@ -632,6 +663,22 @@ func main() {
 	})
 	kb.SetOnMonitorRefresh(refreshMonitor)
 
+	kb.SetOnRefresh(func() {
+		runWindow.Reset()
+		ctx := context.Background()
+		for _, fetch := range []func(context.Context){fetchDAGs, fetchRollup, fetchHealth, fetchPools} {
+			go fetch(ctx)
+		}
+		dagId, runId := store.SelectedDAG(), store.SelectedRun()
+		if dagId != "" {
+			go fetchRuns(ctx, dagId) // its update event also refreshes the monitor tab
+		}
+		if runId != "" {
+			go fetchTaskInstances(ctx, dagId, runId)
+		}
+		mainLayout.StatusBar().SetStatus("Refresh requested " + time.Now().Format("15:04:05"))
+	})
+
 	kb.Install()
 
 	// ---------- Polling ----------
@@ -642,77 +689,22 @@ func main() {
 	runsInterval := app.ParseDuration(cfg.UI.RefreshIntervals.Runs, 3*time.Second)
 	tasksInterval := app.ParseDuration(cfg.UI.RefreshIntervals.Tasks, 2*time.Second)
 
-	// Fixed: DAGs
-	poller.Fixed(dagInterval, true, func(ctx context.Context) {
-		dags, err := client.GetDAGs(ctx, &api.ListOptions{Limit: 100})
-		if err != nil {
-			return
-		}
-		store.SetDAGs(dags.DAGs)
-	})
-
-	// Fixed: cluster DAG-state rollup (all DAGs, latest run state within window).
-	poller.Fixed(dagInterval, true, func(ctx context.Context) {
-		since := time.Now().Add(-rollupWindow)
-		col, err := client.GetAllDAGRuns(ctx, &api.ListOptions{
-			Limit:          1000,
-			OrderBy:        "-run_after",
-			LogicalDateGte: since,
-		})
-		if err != nil {
-			return
-		}
-		if col.TotalEntries > len(col.DAGRuns) {
-			log.Printf("[ERROR] dag-state rollup truncated: total=%d fetched=%d window=%s",
-				col.TotalEntries, len(col.DAGRuns), rollupWindow)
-		}
-		cacheDAGRunsByDAG(bfCache, col.DAGRuns)
-		store.SetDAGStateRollup(metrics.RollupLatestState(col.DAGRuns))
-	})
-
-	// Fixed: Health
-	poller.Fixed(healthInterval, true, func(ctx context.Context) {
-		h, err := client.GetHealth(ctx)
-		if err != nil {
-			return
-		}
-		store.SetHealth(h)
-	})
-
-	// Fixed: Pools
-	poller.Fixed(poolsInterval, true, func(ctx context.Context) {
-		pools, err := client.ListPools(ctx, &api.ListOptions{Limit: 100})
-		if err != nil {
-			return
-		}
-		store.SetPools(pools.Pools)
-	})
+	poller.Fixed(dagInterval, true, fetchDAGs)
+	poller.Fixed(dagInterval, true, fetchRollup)
+	poller.Fixed(healthInterval, true, fetchHealth)
+	poller.Fixed(poolsInterval, true, fetchPools)
 
 	// Dynamic: Runs (restart on DAG selection)
 	store.Subscribe(state.EventDAGSelected, func(_ any) {
 		dagId := store.SelectedDAG()
-		poller.Restart("runs", runsInterval, func(ctx context.Context) {
-			runs, err := client.GetDAGRuns(ctx, dagId, &api.ListOptions{Limit: 50, OrderBy: "-start_date"})
-			if err != nil {
-				return
-			}
-			bfCache.PutDAGRuns(dagId, runs.DAGRuns)
-			store.SetDAGRuns(dagId, runs.DAGRuns)
-		})
+		poller.Restart("runs", runsInterval, func(ctx context.Context) { fetchRuns(ctx, dagId) })
 	})
 
 	// Dynamic: TaskInstances (restart on Run selection)
 	store.Subscribe(state.EventRunSelected, func(_ any) {
 		runId := store.SelectedRun()
 		dagId := store.SelectedDAG()
-		poller.Restart("tasks", tasksInterval, func(ctx context.Context) {
-			ti, err := client.GetTaskInstances(ctx, dagId, runId, &api.ListOptions{Limit: 100})
-			if err != nil {
-				return
-			}
-			bfCache.PutTaskInstances(dagId, runId, ti.TaskInstances)
-			store.SetTaskInstances(dagId, runId, ti.TaskInstances)
-		})
+		poller.Restart("tasks", tasksInterval, func(ctx context.Context) { fetchTaskInstances(ctx, dagId, runId) })
 	})
 
 	// Backfills poller — runs only when the backfills tab is active AND a DAG is selected.
