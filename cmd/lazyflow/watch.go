@@ -12,47 +12,55 @@ import (
 // runWatch notices when runs the user opened or started come to an end. It belongs
 // to the UI goroutine.
 type runWatch struct {
-	// since holds, by DAG and run id, the last thing known to have happened to a run
-	// when the watch began, in the server's time. An end before that is an old one:
-	// the lists still show it for a while after a run is started over.
-	since map[[2]string]time.Time
+	runs map[[2]string]watched // by DAG and run id
+}
+
+type watched struct {
+	on bool // its end has not been told yet
+	// since is the last thing known to have happened to the run, in the server's time.
+	// An end that is not later is an old one: the lists still show it for a while
+	// after a run is started over, and an answer about the run may arrive late.
+	since time.Time
 }
 
 // Opened watches a run the user looks at, unless it has already ended. The run must
-// be fresh from Airflow, or its end may be told twice.
+// come from Airflow just now, not from the lists.
 func (w *runWatch) Opened(run models.DAGRun) {
 	if run.State == "running" || run.State == "queued" {
 		w.Started(run)
 	}
 }
 
-// Started watches a run that was just triggered, or that is about to be started over.
+// Triggered watches a run that did not exist before, so that any end of it counts.
+func (w *runWatch) Triggered(run models.DAGRun) {
+	w.Started(models.DAGRun{DagId: run.DagId, RunId: run.RunId})
+}
+
+// Started watches a run that is started over, given as it was before.
 func (w *runWatch) Started(run models.DAGRun) {
 	if run.RunId == "" {
 		return
 	}
-	if w.since == nil {
-		w.since = map[[2]string]time.Time{}
+	if w.runs == nil {
+		w.runs = map[[2]string]watched{}
 	}
-	last := run.QueuedAt
-	for _, t := range []time.Time{run.StartDate, run.EndDate} {
+	key := [2]string{run.DagId, run.RunId}
+	last := w.runs[key].since
+	for _, t := range []time.Time{run.QueuedAt, run.StartDate, run.EndDate} {
 		if t.After(last) {
 			last = t
 		}
 	}
-	w.since[[2]string{run.DagId, run.RunId}] = last
+	w.runs[key] = watched{on: true, since: last}
 }
 
 // Finished returns the watched runs that have ended, each only once.
 func (w *runWatch) Finished(runs []models.DAGRun) (out []models.DAGRun) {
-	if len(w.since) == 0 {
-		return nil
-	}
 	for _, r := range runs {
 		key := [2]string{r.DagId, r.RunId}
-		since, ok := w.since[key]
-		if ok && (r.State == "success" || r.State == "failed") && r.EndDate.After(since) {
-			delete(w.since, key)
+		known := w.runs[key]
+		if known.on && (r.State == "success" || r.State == "failed") && r.EndDate.After(known.since) {
+			w.runs[key] = watched{since: r.EndDate}
 			out = append(out, r)
 		}
 	}

@@ -65,3 +65,31 @@ func TestDescribeEnded(t *testing.T) {
 		}
 	}
 }
+
+// The answer to a request sent before the end may arrive after the end was told.
+func TestRunWatchIgnoresLateAnswers(t *testing.T) {
+	start := time.Date(2026, 12, 24, 3, 0, 0, 0, time.UTC)
+	running := models.DAGRun{DagId: "etl", RunId: "r", State: "running", StartDate: start}
+	ended := models.DAGRun{DagId: "etl", RunId: "r", State: "success", StartDate: start, EndDate: start.Add(time.Minute)}
+	w := &runWatch{}
+	w.Opened(running)
+	first := len(w.Finished([]models.DAGRun{ended}))
+	w.Opened(running)
+	if again := len(w.Finished([]models.DAGRun{ended})); first != 1 || again != 0 {
+		t.Errorf("told %d times, then %d times", first, again)
+	}
+	ended.EndDate = start.Add(time.Hour)
+	if len(w.Finished([]models.DAGRun{ended})) != 1 {
+		t.Error("missed the end after a rerun")
+	}
+}
+
+// The clock of the API server, which sets queued_at, may be ahead of the scheduler's.
+func TestRunWatchTellsAnyEndOfANewRun(t *testing.T) {
+	now := time.Date(2026, 12, 24, 3, 0, 0, 0, time.UTC)
+	w := &runWatch{}
+	w.Triggered(models.DAGRun{DagId: "etl", RunId: "r", State: "queued", QueuedAt: now})
+	if len(w.Finished([]models.DAGRun{{DagId: "etl", RunId: "r", State: "success", EndDate: now.Add(-time.Second)}})) != 1 {
+		t.Error("missed the end")
+	}
+}

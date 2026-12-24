@@ -699,6 +699,30 @@ func main() {
 		}()
 	})
 
+	// loadRun asks for the run itself, because the lists may be out of date or lack it.
+	loadRun := func(dagId, runId string) {
+		run, err := client.GetDAGRun(context.Background(), dagId, runId)
+		if err != nil {
+			log.Printf("[ERROR] GetDAGRun: %v", err)
+		}
+		dispatcher.Post(func() {
+			if err == nil {
+				watch.Opened(*run)
+			}
+			if store.SelectedDAG() != dagId || store.SelectedRun() != runId {
+				return
+			}
+			if err == nil {
+				opened = *run
+			}
+			if status := (*api.StatusError)(nil); errors.As(err, &status) && status.Code == http.StatusNotFound {
+				poller.StopSub("tasks")
+				mainLayout.StatusBar().SetError("this run no longer exists in Airflow")
+			}
+			renderRun()
+		})
+	}
+
 	// Run selected -> drill down to the tasks tab (run dashboard) and fetch task instances.
 	// onLoaded, if any, runs on the UI goroutine once the instances have arrived.
 	openRun := func(runId string, onLoaded func()) {
@@ -716,24 +740,7 @@ func main() {
 		store.SetActiveTab("tasks")
 		tviewApp.SetFocus(mainLayout.ActiveTabPrimitive())
 
-		// The lists may be out of date or lack the run, so ask for the run itself.
-		go func() {
-			run, err := client.GetDAGRun(context.Background(), dagId, runId)
-			dispatcher.Post(func() {
-				if err == nil {
-					opened = *run
-					watch.Opened(opened)
-				}
-				if store.SelectedDAG() != dagId || store.SelectedRun() != runId {
-					return
-				}
-				if status := (*api.StatusError)(nil); errors.As(err, &status) && status.Code == http.StatusNotFound {
-					poller.StopSub("tasks")
-					mainLayout.StatusBar().SetError("this run no longer exists in Airflow")
-				}
-				renderRun()
-			})
-		}()
+		go loadRun(dagId, runId)
 		go func() {
 			fetchTaskInstances(context.Background(), dagId, runId)
 			if onLoaded != nil {
@@ -820,6 +827,7 @@ func main() {
 		refresh: func(dagId, runId string) {
 			ctx := context.Background()
 			go fetchRuns(ctx, dagId)
+			go loadRun(dagId, runId)
 			fetchTaskInstances(ctx, dagId, runId)
 			dispatcher.Post(func() {
 				logs.Rerun(dagId, runId)
@@ -893,7 +901,7 @@ func main() {
 					if err != nil {
 						mainLayout.StatusBar().SetError(fmt.Sprintf("Trigger failed: %v", err))
 					} else {
-						watch.Started(*run)
+						watch.Triggered(*run)
 						mainLayout.StatusBar().SetStatus(fmt.Sprintf("[green]DAG %s triggered[-]", dagId))
 					}
 				})
