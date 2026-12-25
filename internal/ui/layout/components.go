@@ -9,6 +9,9 @@ import (
 	"github.com/yjinheon/lazyflow/internal/ui/theme"
 )
 
+// version is shown in the header. Raise it with every release tag.
+const version = "v0.1.2"
+
 // ---------- Header ----------
 
 type Header struct {
@@ -26,7 +29,7 @@ func NewHeader() *Header {
 		TextView: tview.NewTextView(),
 	}
 	h.SetDynamicColors(true)
-	h.SetText(" [::b]lazyflow[::-] v0.1.0 | ?: Help | /: Search")
+	h.SetText(" [::b]lazyflow[::-] " + version + " | ?: Help | /: Search")
 	return h
 }
 
@@ -59,7 +62,7 @@ func (h *Header) SetInfo(host string, connected bool, dagCount int) {
 
 func (h *Header) render() {
 	var b strings.Builder
-	b.WriteString(" [::b]lazyflow[::-] v0.1.0 | ")
+	b.WriteString(" [::b]lazyflow[::-] " + version + " | ")
 	if h.server != "" {
 		fmt.Fprintf(&b, "[::b]%s[::-] ", tview.Escape(h.server))
 	}
