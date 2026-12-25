@@ -148,7 +148,7 @@ func (v *TasksView) UpdateDefinitions(dagId string, tasks []models.Task) {
 		v.showActive()
 		return
 	}
-	v.table.SetSelectable(true, false)
+	showRows(v.table)
 
 	t := theme.ActiveTheme()
 	for i, task := range tasks {

@@ -53,7 +53,7 @@ func (v *ConfigView) Update(cfg *models.AirflowConfigResponse) {
 		}
 	}
 	if row > 1 {
-		v.SetSelectable(true, false)
+		showRows(v.Table)
 	}
 }
 

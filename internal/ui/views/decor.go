@@ -36,6 +36,14 @@ func setEmptyHint(tbl *tview.Table, msg string) {
 		SetExpansion(1))
 }
 
+// showRows makes a table that has just been refilled selectable, and leaves it
+// scrolled to where it was. Once all rows fit on the screen, as a hint does, tview
+// follows the end of the table, so a long list after it would open at its end.
+func showRows(tbl *tview.Table) {
+	tbl.SetOffset(tbl.GetOffset())
+	tbl.SetSelectable(true, false)
+}
+
 // keepFirstColumn undoes the column a mouse click selects in a table of whole
 // rows. tview would skip a row on the next arrow key if that column is not
 // selectable or lies outside the table.

@@ -212,7 +212,7 @@ func (v *DagListView) render() {
 		setEmptyHint(v.Table, v.emptyHint())
 		return
 	}
-	v.SetSelectable(true, false)
+	showRows(v.Table)
 
 	t := theme.ActiveTheme()
 	for i, dag := range v.dags {
