@@ -88,6 +88,14 @@ func (v *DagListView) titleText() string {
 	return title
 }
 
+// Selected returns the DAG under the cursor, or "".
+func (v *DagListView) Selected() string {
+	if row, _ := v.GetSelection(); row > 0 && row <= len(v.dags) {
+		return v.dags[row-1].DagId
+	}
+	return ""
+}
+
 func (v *DagListView) SetOnSelected(handler func(dagId string)) {
 	v.onSelected = handler
 }

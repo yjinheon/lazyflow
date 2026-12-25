@@ -51,9 +51,18 @@ func (a *taskActions) CopyURL() {
 			dagId, runId, instances = target.DagId, target.RunId, tis
 		} else if target, ok := a.runUnderCursor(); ok {
 			dagId, runId = target.DagId, target.RunId
-		} else if a.store.ActiveTab() == "monitor" && a.layout.MonitorPage() == layout.MonitorFleet {
+		} else if tab := a.store.ActiveTab(); tab == "tasks" && a.layout.Tasks().IsGridMode() {
+			// The cell of a task that has not run in this run.
+			if run, _, ok := a.layout.Tasks().Grid().Selected(); ok {
+				dagId, runId = run.DagId, run.RunId
+			}
+		} else if tab == "logs" {
+			runId = a.store.SelectedRun()
+		} else if tab == "monitor" && a.layout.MonitorPage() == layout.MonitorFleet {
 			dagId = a.layout.Fleet().Selected()
 		}
+	} else if under := a.layout.DagList().Selected(); under != "" && a.layout.DagList().HasFocus() {
+		dagId = under
 	}
 	if dagId == "" {
 		a.layout.StatusBar().SetStatus("[yellow]Select a DAG to copy its address.[-]")

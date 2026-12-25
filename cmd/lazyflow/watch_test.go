@@ -88,7 +88,9 @@ func TestRunWatchIgnoresLateAnswers(t *testing.T) {
 func TestRunWatchTellsAnyEndOfANewRun(t *testing.T) {
 	now := time.Date(2026, 12, 24, 3, 0, 0, 0, time.UTC)
 	w := &runWatch{}
-	w.Triggered(models.DAGRun{DagId: "etl", RunId: "r", State: "queued", QueuedAt: now})
+	run := models.DAGRun{DagId: "etl", RunId: "r", State: "queued", QueuedAt: now}
+	w.Triggered(run)
+	w.Opened(run)
 	if len(w.Finished([]models.DAGRun{{DagId: "etl", RunId: "r", State: "success", EndDate: now.Add(-time.Second)}})) != 1 {
 		t.Error("missed the end")
 	}

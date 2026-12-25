@@ -8,6 +8,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/yjinheon/lazyflow/internal/ui/layout"
+	"github.com/yjinheon/lazyflow/internal/ui/views"
 	"github.com/yjinheon/lazyflow/pkg/airflow/models"
 )
 
@@ -63,25 +64,43 @@ func TestCopyURL(t *testing.T) {
 	f.layout.Runs().Update([]models.DAGRun{{DagId: "etl", RunId: "r1", State: "success"}})
 	expect("a run", "http://a/dags/etl/runs/r1")
 	f.app.SetFocus(f.layout.DagList())
-	expect("the DAG list", "http://a/dags/etl")
+	expect("an empty DAG list", "http://a/dags/etl")
+	f.layout.DagList().Update([]models.DAG{{DagId: "aaa"}, {DagId: "etl"}})
+	f.layout.DagList().Select(1, 0)
+	expect("another DAG in the list", "http://a/dags/aaa")
 
 	f.store.SelectRun("r1")
 	show("tasks")
 	expect("a run without tasks", "http://a/dags/etl/runs/r1")
+	grid := f.layout.Tasks().Grid()
+	grid.Update(views.GridData{
+		DagId:     "etl",
+		Runs:      []models.DAGRun{{DagId: "etl", RunId: "r1", State: "success"}, {DagId: "etl", RunId: "r2", State: "running"}},
+		Instances: map[string][]models.TaskInstance{"r1": {{TaskId: "load", MapIndex: -1}}},
+	})
+	f.layout.Tasks().SetGridMode(true)
+	f.app.SetFocus(f.layout.ActiveTabPrimitive())
+	expect("a grid cell that has not run", "http://a/dags/etl/runs/r2")
+	show("logs")
+	expect("no log open", "http://a/dags/etl/runs/r1")
 	show("code")
 	expect("a tab about the DAG", "http://a/dags/etl")
 
 	show("monitor")
+	f.layout.Fleet().UpdateDAGs([]models.DAG{{DagId: "other"}})
+	f.layout.Fleet().UpdateRuns(nil, false)
+	screen := tcell.NewSimulationScreen("")
+	if err := screen.Init(); err != nil {
+		t.Fatal(err)
+	}
+	f.layout.Fleet().Draw(screen)
+	expect("the fleet", "http://a/dags/other")
 	f.layout.ShowMonitor(layout.MonitorFailures)
 	f.app.SetFocus(f.layout.ActiveTabPrimitive())
 	f.layout.Failures().Update(24*time.Hour, []models.TaskInstance{{DagId: "other", RunId: "r2", TaskId: "load", MapIndex: 3, State: "failed"}}, 1)
 	expect("a failure of another DAG", "http://a/dags/other/runs/r2/tasks/load/mapped/3")
 
 	status := func() string {
-		screen := tcell.NewSimulationScreen("")
-		if err := screen.Init(); err != nil {
-			t.Fatal(err)
-		}
 		f.layout.StatusBar().SetRect(0, 0, 200, 1)
 		f.layout.StatusBar().Draw(screen)
 		return f.layout.StatusBar().GetText(true)

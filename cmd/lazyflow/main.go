@@ -228,11 +228,11 @@ func main() {
 			total = n.(int)
 		}
 		run := selectedRun(store)
-		if known, ok := mainLayout.Backfills().Calendar().Run(dagId, run.RunId); ok && run.State == "" {
-			run = known // opened from the calendar, older than the lists
-		}
 		if run.State == "" && opened.DagId == dagId && opened.RunId == run.RunId {
 			run = opened
+		}
+		if known, ok := mainLayout.Backfills().Calendar().Run(dagId, run.RunId); ok && run.State == "" {
+			run = known // opened from the calendar, older than the lists
 		}
 		mainLayout.Tasks().UpdateRun(views.RunData{
 			Total:     total,

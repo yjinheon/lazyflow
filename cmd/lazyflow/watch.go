@@ -26,7 +26,8 @@ type watched struct {
 // Opened watches a run the user looks at, unless it has already ended. The run must
 // come from Airflow just now, not from the lists.
 func (w *runWatch) Opened(run models.DAGRun) {
-	if run.State == "running" || run.State == "queued" {
+	watching := w.runs[[2]string{run.DagId, run.RunId}].on
+	if !watching && (run.State == "running" || run.State == "queued") {
 		w.Started(run)
 	}
 }
