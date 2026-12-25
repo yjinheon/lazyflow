@@ -221,7 +221,9 @@ func (m *MainLayout) dismissModal() {
 func (m *MainLayout) ShowRerun(view *views.RerunView) { m.showModal(view, 84, 24) }
 
 // ShowAssetTrace opens the list of runs linked by assets.
-func (m *MainLayout) ShowAssetTrace(view *views.AssetTraceView) { m.showLarge(view) }
+func (m *MainLayout) ShowAssetTrace(view *views.AssetTraceView) {
+	m.openModal(&fitted{sized: view}, view)
+}
 
 // ShowLongText opens a scrollable dialog with plain text.
 func (m *MainLayout) ShowLongText(title, text string) {
@@ -241,6 +243,27 @@ func (m *MainLayout) showLarge(content tview.Primitive) {
 			AddItem(content, 0, 8, true).
 			AddItem(nil, 0, 1, false), 0, 12, true).
 		AddItem(nil, 0, 1, false), content)
+}
+
+type sized interface {
+	tview.Primitive
+	Size() (width, height int)
+}
+
+// fitted centers a dialog that is as large as its content, which may still change,
+// but never larger than showLarge makes one.
+type fitted struct {
+	sized
+	x, y, width, height int // the screen
+}
+
+func (f *fitted) SetRect(x, y, width, height int) { f.x, f.y, f.width, f.height = x, y, width, height }
+
+func (f *fitted) Draw(screen tcell.Screen) {
+	width, height := f.Size()
+	width, height = min(width, f.width*12/14), min(height, f.height*8/10)
+	f.sized.SetRect(f.x+(f.width-width)/2, f.y+(f.height-height)/2, width, height)
+	f.sized.Draw(screen)
 }
 
 // ShowText opens a dialog with plain text and returns a function to replace the
