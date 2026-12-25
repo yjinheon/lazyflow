@@ -39,7 +39,7 @@ func (v *VariablesView) Update(vars []models.Variable) {
 		setEmptyHint(v.Table, "No variables defined in this Airflow instance.")
 		return
 	}
-	v.SetSelectable(true, false)
+	showRows(v.Table)
 
 	for i, vr := range vars {
 		row := i + 1

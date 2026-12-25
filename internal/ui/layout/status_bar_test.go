@@ -152,3 +152,19 @@ func TestStatusBarHintsAreContextual(t *testing.T) {
 		t.Errorf("tasks hint missing\n  got=%q", got)
 	}
 }
+
+func TestHeaderKeepsWhatItWasTold(t *testing.T) {
+	h := NewHeader()
+	h.SetServer("prod", true)
+	h.SetImportErrors(2, false)
+	h.SetInfo("http://x", true, 5) // comes with every refresh
+	for _, want := range []string{"prod", "READ-ONLY", "Import errors: 2", "DAGs: 5"} {
+		if !strings.Contains(h.GetText(true), want) {
+			t.Errorf("%q is not in %q", want, h.GetText(true))
+		}
+	}
+	h.SetImportErrors(0, false)
+	if strings.Contains(h.GetText(true), "Import errors") {
+		t.Error("the count stays although all files load")
+	}
+}

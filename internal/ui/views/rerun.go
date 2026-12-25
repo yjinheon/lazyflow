@@ -18,6 +18,7 @@ type RerunTarget struct {
 	Tasks     []models.TaskRef // empty means the whole run
 	State     string           // current state of the target
 	DAGPaused bool
+	ReadOnly  bool // show the preview only
 }
 
 // RerunOptions widen or narrow a rerun.
@@ -97,6 +98,8 @@ func (v *RerunView) blocked() string {
 		return "Nothing here has failed. Press f to include other tasks."
 	case len(v.preview) == 0:
 		return "Nothing to run again."
+	case v.target.ReadOnly:
+		return "Read-only mode: these would run again, but it cannot be started here."
 	case running > 0:
 		return fmt.Sprintf("%d of these are running now. Wait until they finish.", running)
 	}

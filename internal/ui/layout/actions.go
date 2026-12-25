@@ -220,6 +220,29 @@ func (m *MainLayout) dismissModal() {
 // ShowRerun opens the rerun dialog.
 func (m *MainLayout) ShowRerun(view *views.RerunView) { m.showModal(view, 84, 24) }
 
+// ShowAssetTrace opens the list of runs linked by assets.
+func (m *MainLayout) ShowAssetTrace(view *views.AssetTraceView) { m.showLarge(view) }
+
+// ShowLongText opens a scrollable dialog with plain text.
+func (m *MainLayout) ShowLongText(title, text string) {
+	view := tview.NewTextView().SetText(text).ScrollToBeginning()
+	view.SetBorder(true).SetTitle(title).SetBorderColor(theme.ActiveTheme().BorderFocused)
+	view.SetBorderPadding(0, 0, 1, 1)
+	view.SetDoneFunc(func(tcell.Key) { m.dismissModal() })
+	m.showLarge(view)
+}
+
+// showLarge opens a dialog that takes up most of the screen, whatever its size.
+func (m *MainLayout) showLarge(content tview.Primitive) {
+	m.openModal(tview.NewFlex().
+		AddItem(nil, 0, 1, false).
+		AddItem(tview.NewFlex().SetDirection(tview.FlexRow).
+			AddItem(nil, 0, 1, false).
+			AddItem(content, 0, 8, true).
+			AddItem(nil, 0, 1, false), 0, 12, true).
+		AddItem(nil, 0, 1, false), content)
+}
+
 // ShowText opens a dialog with plain text and returns a function to replace the
 // text later. Enter and Esc close it.
 func (m *MainLayout) ShowText(title, text string) (update func(string)) {

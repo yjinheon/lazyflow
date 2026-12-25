@@ -41,7 +41,7 @@ func (v *ConnectionsView) Update(conns []models.Connection) {
 		setEmptyHint(v.Table, "No connections defined in this Airflow instance.")
 		return
 	}
-	v.SetSelectable(true, false)
+	showRows(v.Table)
 
 	for i, c := range conns {
 		row := i + 1

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -41,6 +42,7 @@ type Client struct {
 	username    string
 	password    string
 	rateLimiter <-chan time.Time
+	readOnly    bool
 
 	// JWT token management.
 	// mu protects accessToken/tokenExpiry only; it is held for nanoseconds.
@@ -60,7 +62,11 @@ type ClientConfig struct {
 	Token    string // pre-existing token (optional)
 	AuthType string // ignored in Airflow 3 (always JWT)
 	Timeout  time.Duration
+	ReadOnly bool // refuse every request that changes something
 }
+
+// ErrReadOnly answers requests that a read-only client did not send.
+var ErrReadOnly = errors.New("read-only mode, nothing was sent")
 
 func NewClient(cfg ClientConfig) *Client {
 	timeout := cfg.Timeout
@@ -72,6 +78,7 @@ func NewClient(cfg ClientConfig) *Client {
 		baseURL:  cfg.BaseURL,
 		username: cfg.Username,
 		password: cfg.Password,
+		readOnly: cfg.ReadOnly,
 		httpClient: &http.Client{
 			Timeout: timeout,
 		},
@@ -235,6 +242,16 @@ func (c *Client) GetDAGRuns(ctx context.Context, dagId string, opts *ListOptions
 	var out models.DAGRunCollection
 	endpoint := fmt.Sprintf(EndpointDAGRuns, dagId)
 	if err := c.get(ctx, endpoint, opts, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetDAGRun returns one run as it is now.
+func (c *Client) GetDAGRun(ctx context.Context, dagId, runId string) (*models.DAGRun, error) {
+	var out models.DAGRun
+	endpoint := fmt.Sprintf(EndpointDAGRuns, url.PathEscape(dagId)) + "/" + url.PathEscape(runId)
+	if err := c.get(ctx, endpoint, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -478,9 +495,25 @@ func (c *Client) put(ctx context.Context, endpoint string, body any, out any) er
 	return c.send(ctx, http.MethodPut, endpoint, body, out)
 }
 
-// send issues a write request. A nil body sends no payload; a nil out discards
-// the response.
+// ReadOnly reports whether the client refuses to change anything.
+func (c *Client) ReadOnly() bool { return c.readOnly }
+
+// send issues a write request, unless the client is read-only.
 func (c *Client) send(ctx context.Context, method, endpoint string, body any, out any) error {
+	if c.readOnly {
+		return ErrReadOnly
+	}
+	return c.exchange(ctx, method, endpoint, body, out)
+}
+
+// query is a POST that changes nothing: a dry run or a filter too long for a URL.
+func (c *Client) query(ctx context.Context, endpoint string, body any, out any) error {
+	return c.exchange(ctx, http.MethodPost, endpoint, body, out)
+}
+
+// exchange sends a body and decodes the answer. A nil body sends no payload; a nil
+// out discards the response. Use it through send or query only.
+func (c *Client) exchange(ctx context.Context, method, endpoint string, body any, out any) error {
 	<-c.rateLimiter
 
 	if err := c.ensureToken(); err != nil {
@@ -581,7 +614,16 @@ func (c *Client) setAuth(req *http.Request) {
 	}
 }
 
+// StatusError is an answer of Airflow that reports a failure.
+type StatusError struct {
+	Code   int
+	Status string
+	Body   string
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("api error %s: %s", e.Status, e.Body) }
+
 func (c *Client) readError(resp *http.Response) error {
 	body, _ := io.ReadAll(resp.Body)
-	return fmt.Errorf("api error %s: %s", resp.Status, string(body))
+	return &StatusError{Code: resp.StatusCode, Status: resp.Status, Body: string(body)}
 }

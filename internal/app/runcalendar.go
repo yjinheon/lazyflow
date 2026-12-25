@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -42,6 +45,8 @@ type RunCalendar struct {
 	truncated bool
 	lastFull  time.Time
 	lastSync  time.Time
+	// noMaterialized is set once Airflow has refused that run type.
+	noMaterialized bool
 }
 
 func NewRunCalendar(client CalendarClient) *RunCalendar { return &RunCalendar{client: client} }
@@ -76,14 +81,17 @@ func (c *RunCalendar) Load(ctx context.Context, page metrics.CalendarPage, now t
 		if !full {
 			opts.UpdatedAtGte = c.lastSync.Add(-runSyncOverlap)
 		}
-		runs, total, err := api.FetchPages(calendarMaxPages, func(offset int) ([]models.DAGRun, int, error) {
-			opts.Offset = offset
-			col, err := c.client.GetDAGRuns(ctx, page.DagId, &opts)
-			if err != nil {
-				return nil, 0, err
+		if c.noMaterialized {
+			opts.RunTypes = withoutMaterialized(opts.RunTypes)
+		}
+		runs, total, err := c.list(ctx, page.DagId, opts)
+		if status := (*api.StatusError)(nil); errors.As(err, &status) && status.Code == http.StatusUnprocessableEntity &&
+			slices.Contains(opts.RunTypes, materialized) {
+			opts.RunTypes = withoutMaterialized(opts.RunTypes)
+			if runs, total, err = c.list(ctx, page.DagId, opts); err == nil {
+				c.noMaterialized = true
 			}
-			return col.DAGRuns, col.TotalEntries, nil
-		})
+		}
 		if err != nil {
 			return metrics.CalendarData{}, err
 		}
@@ -119,8 +127,27 @@ func (c *RunCalendar) Load(ctx context.Context, page metrics.CalendarPage, now t
 	}, nil
 }
 
+func (c *RunCalendar) list(ctx context.Context, dagId string, opts api.ListOptions) ([]models.DAGRun, int, error) {
+	return api.FetchPages(calendarMaxPages, func(offset int) ([]models.DAGRun, int, error) {
+		opts.Offset = offset
+		col, err := c.client.GetDAGRuns(ctx, dagId, &opts)
+		if err != nil {
+			return nil, 0, err
+		}
+		return col.DAGRuns, col.TotalEntries, nil
+	})
+}
+
+// materialized is a run type that Airflow has since 3.2. Older versions refuse a
+// request that names it.
+const materialized = "asset_materialization"
+
 // unscheduled lists the run types whose run_after is when they were triggered.
-var unscheduled = []string{"manual", "asset_triggered", "asset_materialization"}
+var unscheduled = []string{"manual", "asset_triggered", materialized}
+
+func withoutMaterialized(types []string) []string {
+	return slices.DeleteFunc(slices.Clone(types), func(t string) bool { return t == materialized })
+}
 
 // calendarQueries returns the filters that together find the runs of a page.
 func calendarQueries(dag models.DAG, page metrics.CalendarPage, start, end time.Time) []api.ListOptions {

@@ -227,6 +227,7 @@ func TestCalendarHidesBackfillActions(t *testing.T) {
 	kb.SetOnBackfillPause(func(int) { calls += "p" })
 	kb.SetOnBackfillUnpause(func(int) { calls += "u" })
 	kb.SetOnPause(func(string) { calls += "P" })
+	kb.SetOnAssets(func() { calls += "A" })
 	s.SelectDAG("etl")
 	s.SelectBackfill(3)
 	press := func(runes string) {
@@ -240,7 +241,7 @@ func TestCalendarHidesBackfillActions(t *testing.T) {
 		t.Fatalf("on the list: %q", calls)
 	}
 	press("gcpu")
-	if !l.Backfills().IsCalendarMode() || !kb.inTabArea() || calls != "cpuP" {
+	if !l.Backfills().IsCalendarMode() || !kb.inTabArea() || calls != "cpuPA" {
 		t.Fatalf("on the calendar: %q", calls)
 	}
 	kb.handle(key(tcell.KeyEsc, 0, tcell.ModNone))
@@ -434,5 +435,19 @@ func TestGanttOpensOnlyByItsKey(t *testing.T) {
 	kb.handle(key(tcell.KeyEsc, 0, tcell.ModNone))
 	if l.IsGanttVisible() || kb.app.GetFocus() != l.DagInfo().Meta() {
 		t.Errorf("Esc: visible=%v focus=%T", l.IsGanttVisible(), kb.app.GetFocus())
+	}
+}
+
+// The DAG list has an address to copy too, so Y works wherever the focus is.
+func TestYCopiesTheAddress(t *testing.T) {
+	kb, l, _ := newKB(t)
+	calls := 0
+	kb.SetOnCopyURL(func() { calls++ })
+	kb.switchToTab("runs")
+	kb.handle(key(tcell.KeyRune, 'Y', tcell.ModShift))
+	kb.app.SetFocus(l.DagList())
+	kb.handle(key(tcell.KeyRune, 'Y', tcell.ModShift))
+	if calls != 2 {
+		t.Errorf("%d calls, want 2", calls)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -50,13 +51,16 @@ func (a *backfillActions) defaults(dagId string) layout.BackfillParams {
 		FromDate: today.AddDate(0, 0, -1).Format(time.DateOnly), ToDate: today.Format(time.DateOnly),
 		Reprocess: models.ReprocessNone, MaxActiveRuns: "10", DagRunConf: "{}",
 	}
+	worst := ""
 	if a.calendarVisible() && a.layout.TabHasFocus() && a.layout.Backfills().Calendar().Page().DagId == dagId {
-		if from, to, worst, ok := a.layout.Backfills().Calendar().Selection(); ok {
-			params.FromDate, params.ToDate = from.Format(time.DateOnly), to.Format(time.DateOnly)
-			if worst == "failed" {
-				params.Reprocess = models.ReprocessFailed
-			}
+		if from, to, state, ok := a.layout.Backfills().Calendar().Selection(); ok {
+			params.FromDate, params.ToDate, worst = from.Format(time.DateOnly), to.Format(time.DateOnly), state
 		}
+	}
+	// Airflow refuses "missing dates only" for DAGs that depend on past runs.
+	dependsOnPast := slices.ContainsFunc(a.store.GetTasks(dagId), func(t models.Task) bool { return t.DependsOnPast })
+	if worst == "failed" || dependsOnPast {
+		params.Reprocess = models.ReprocessFailed
 	}
 	return params
 }
@@ -141,12 +145,12 @@ func (a *backfillActions) preview(req models.BackfillRequest, params layout.Back
 
 func (a *backfillActions) lookUp(req models.BackfillRequest, loc *time.Location) (views.BackfillPreview, error) {
 	ctx := context.Background()
-	p := views.BackfillPreview{Request: req, Zone: loc}
+	p := views.BackfillPreview{Request: req, Zone: loc, ReadOnly: a.client.ReadOnly()}
 	dag, err := a.client.GetDAGDetails(ctx, req.DagId)
 	if err != nil {
 		return p, err
 	}
-	p.DAGPaused = dag.IsPaused
+	p.DAGPaused, p.Partitioned = dag.IsPaused, dag.TimetablePartitioned
 	latest, err := a.client.ListBackfills(ctx, req.DagId, &api.ListOptions{Limit: 1, OrderBy: "-id"})
 	if err != nil {
 		return p, err
@@ -232,29 +236,4 @@ func (a *backfillActions) Turn(delta int) {
 	if a.calendarVisible() && a.layout.Backfills().Calendar().Turn(delta) {
 		a.SyncCalendar(false)
 	}
-}
-
-// loadBackfills reads the DAG's backfills, newest first, with their progress.
-func loadBackfills(ctx context.Context, client *api.Client, dagId string) ([]models.Backfill, error) {
-	col, err := client.ListBackfills(ctx, dagId, &api.ListOptions{Limit: 50, OrderBy: "-id"})
-	if err != nil {
-		return nil, err
-	}
-	if len(col.Backfills) == 0 {
-		return nil, nil
-	}
-	runs, _, err := api.FetchPages(3, func(offset int) ([]models.DAGRun, int, error) {
-		page, err := client.GetDAGRuns(ctx, dagId, &api.ListOptions{
-			Limit: api.PageSize, Offset: offset, OrderBy: "-id", RunTypes: []string{"backfill"},
-		})
-		if err != nil {
-			return nil, 0, err
-		}
-		return page.DAGRuns, page.TotalEntries, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	metrics.CountBackfillRuns(col.Backfills, runs)
-	return col.Backfills, nil
 }

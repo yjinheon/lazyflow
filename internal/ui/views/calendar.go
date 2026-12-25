@@ -215,7 +215,9 @@ func (v *CalendarView) handle(event *tcell.EventKey) *tcell.EventKey {
 	case key == tcell.KeyEnd:
 		v.moveTo(v.lastDay())
 	case key == tcell.KeyEnter:
-		v.open()
+		if run, ok := v.RunUnderCursor(); ok && v.onOpen != nil {
+			v.onOpen(run)
+		}
 	case event.Rune() == 'v':
 		if !v.ClearRange() {
 			v.mark = v.cursor
@@ -225,19 +227,19 @@ func (v *CalendarView) handle(event *tcell.EventKey) *tcell.EventKey {
 	return nil // the table has no cursor of its own
 }
 
-// open shows the run of the date under the cursor that most needs attention.
-func (v *CalendarView) open() {
+// RunUnderCursor returns the run of the date that most needs attention.
+func (v *CalendarView) RunUnderCursor() (models.DAGRun, bool) {
 	slots := v.data.Days[v.cursor]
 	state, _ := metrics.WorstState(slices.DeleteFunc(slices.Clone(slots), func(s metrics.Slot) bool { return s.Run == nil }))
 	for _, s := range slots {
-		if s.Run == nil || v.onOpen == nil {
+		if s.Run == nil {
 			continue
 		}
 		if st, _ := metrics.WorstState([]metrics.Slot{s}); st == state {
-			v.onOpen(*s.Run)
-			return
+			return *s.Run, true
 		}
 	}
+	return models.DAGRun{}, false
 }
 
 func (v *CalendarView) click(action tview.MouseAction, event *tcell.EventMouse) (tview.MouseAction, *tcell.EventMouse) {

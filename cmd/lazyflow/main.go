@@ -3,18 +3,24 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 	"github.com/yjinheon/lazyflow/internal/api"
 	"github.com/yjinheon/lazyflow/internal/app"
 	"github.com/yjinheon/lazyflow/internal/cache"
+	"github.com/yjinheon/lazyflow/internal/clipboard"
 	"github.com/yjinheon/lazyflow/internal/debugutil"
 	"github.com/yjinheon/lazyflow/internal/metrics"
 	"github.com/yjinheon/lazyflow/internal/state"
@@ -29,6 +35,19 @@ import (
 const taskHistoryWindow = 30 * 24 * time.Hour
 
 func main() {
+	opts, err := parseOptions(os.Args[1:])
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+	cfg, err := app.LoadConfig(opts.server)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+	cfg.Airflow.ReadOnly = cfg.Airflow.ReadOnly || opts.readOnly
+
 	// Debug log to file with microsecond resolution so we can correlate
 	// freezes with the last log line emitted before the UI stopped responding.
 	logFile, _ := os.Create("lazyflow.log")
@@ -60,25 +79,13 @@ func main() {
 	dispatcher := app.NewDispatcher(256)
 	go dispatcher.Start(context.Background(), tviewApp)
 
-	cfg, err := app.LoadConfig()
-	if err != nil {
-		log.Fatalf("load config: %v", err)
-	}
-
 	theme.ApplyTheme(theme.TokyoNightStorm)
 	mainLayout := layout.NewMainLayout(tviewApp)
 	store := state.NewStore()
 	bfCache := newHistoryCache(cfg)
 	defer bfCache.Close()
 
-	client := api.NewClient(api.ClientConfig{
-		BaseURL:  cfg.Airflow.BaseURL,
-		Username: cfg.Airflow.Auth.Username,
-		Password: cfg.Airflow.Auth.Password,
-		Token:    cfg.Airflow.Auth.Token,
-		AuthType: cfg.Airflow.Auth.Type,
-		Timeout:  app.ParseDuration(cfg.Airflow.Timeout, 30*time.Second),
-	})
+	client := newClient(cfg.Airflow)
 
 	poller := app.NewPoller(context.Background())
 	defer poller.Stop()
@@ -126,6 +133,19 @@ func main() {
 			return
 		}
 		store.SetHealth(h)
+	}
+	// importErrors is what E shows. UI goroutine only.
+	var importErrors models.ImportErrorCollection
+	fetchImportErrors := func(ctx context.Context) {
+		found, err := client.GetImportErrors(ctx)
+		if err != nil { // some users may not read them
+			log.Printf("[ERROR] GetImportErrors: %v", err)
+			return
+		}
+		dispatcher.Post(func() {
+			importErrors = *found
+			mainLayout.Header().SetImportErrors(len(found.ImportErrors), found.More)
+		})
 	}
 	fetchPools := func(ctx context.Context) {
 		pools, err := client.ListPools(ctx, &api.ListOptions{Limit: 100})
@@ -197,6 +217,9 @@ func main() {
 		}
 	}
 
+	// opened is the run opened last, as Airflow described it then. UI goroutine only.
+	var opened models.DAGRun
+
 	// renderRun redraws the run dashboard from the store. UI goroutine only.
 	renderRun := func() {
 		dagId := store.SelectedDAG()
@@ -205,6 +228,9 @@ func main() {
 			total = n.(int)
 		}
 		run := selectedRun(store)
+		if run.State == "" && opened.DagId == dagId && opened.RunId == run.RunId {
+			run = opened
+		}
 		if known, ok := mainLayout.Backfills().Calendar().Run(dagId, run.RunId); ok && run.State == "" {
 			run = known // opened from the calendar, older than the lists
 		}
@@ -488,6 +514,27 @@ func main() {
 		})
 	})
 
+	// Runs the user opened or started → tell when they end, wherever the user is.
+	watch := &runWatch{}
+	var ring atomic.Bool
+	tviewApp.SetAfterDrawFunc(func(screen tcell.Screen) {
+		if ring.Swap(false) {
+			_ = screen.Beep()
+		}
+	})
+	reportFinished := func(runs []models.DAGRun) {
+		if ended := watch.Finished(runs); len(ended) > 0 {
+			ring.Store(cfg.UI.Bell)
+			mainLayout.StatusBar().SetStatus(describeEnded(ended))
+		}
+	}
+	store.Subscribe(state.EventRecentRunsUpdated, func(_ any) {
+		dispatcher.Post(func() {
+			recent, _ := store.GetRecentRuns()
+			reportFinished(recent)
+		})
+	})
+
 	// DAG runs updated → refresh runs view
 	store.Subscribe(state.EventDAGRunsUpdated, func(updated any) {
 		dispatcher.Post(func() {
@@ -497,6 +544,7 @@ func main() {
 			}
 			runs := store.GetDAGRuns(dagId)
 			mainLayout.Runs().Update(runs)
+			reportFinished(runs)
 			spark := views.RunSparkline(runs, 10)
 			mainLayout.DagInfo().UpdateRecentRuns(spark)
 		})
@@ -652,6 +700,30 @@ func main() {
 		}()
 	})
 
+	// loadRun asks for the run itself, because the lists may be out of date or lack it.
+	loadRun := func(dagId, runId string) {
+		run, err := client.GetDAGRun(context.Background(), dagId, runId)
+		if err != nil {
+			log.Printf("[ERROR] GetDAGRun: %v", err)
+		}
+		dispatcher.Post(func() {
+			if err == nil {
+				watch.Opened(*run)
+			}
+			if store.SelectedDAG() != dagId || store.SelectedRun() != runId {
+				return
+			}
+			if err == nil {
+				opened = *run
+			}
+			if status := (*api.StatusError)(nil); errors.As(err, &status) && status.Code == http.StatusNotFound {
+				poller.StopSub("tasks")
+				mainLayout.StatusBar().SetError("this run no longer exists in Airflow")
+			}
+			renderRun()
+		})
+	}
+
 	// Run selected -> drill down to the tasks tab (run dashboard) and fetch task instances.
 	// onLoaded, if any, runs on the UI goroutine once the instances have arrived.
 	openRun := func(runId string, onLoaded func()) {
@@ -669,6 +741,7 @@ func main() {
 		store.SetActiveTab("tasks")
 		tviewApp.SetFocus(mainLayout.ActiveTabPrimitive())
 
+		go loadRun(dagId, runId)
 		go func() {
 			fetchTaskInstances(context.Background(), dagId, runId)
 			if onLoaded != nil {
@@ -746,10 +819,17 @@ func main() {
 		mainLayout.Execution().SetLogMessage("Loading logs...")
 	})
 	actions := &taskActions{
-		client: client, store: store, post: dispatcher.Post, layout: mainLayout, logs: logs,
+		client: client, store: store, post: dispatcher.Post, layout: mainLayout, logs: logs, watch: watch,
+		webBase: cfg.Airflow.BaseURL, copy: clipboard.Copy,
+		open: func(dagId, runId string) {
+			if openDAG(dagId) {
+				openRun(runId, nil)
+			}
+		},
 		refresh: func(dagId, runId string) {
 			ctx := context.Background()
 			go fetchRuns(ctx, dagId)
+			go loadRun(dagId, runId)
 			fetchTaskInstances(ctx, dagId, runId)
 			dispatcher.Post(func() {
 				logs.Rerun(dagId, runId)
@@ -758,8 +838,9 @@ func main() {
 		},
 	}
 
+	progress := app.NewBackfillProgress(client)
 	refreshBackfills := func(dagId string) {
-		bfs, err := loadBackfills(context.Background(), client, dagId)
+		bfs, err := progress.Load(context.Background(), dagId, time.Now())
 		if err != nil {
 			log.Printf("[ERROR] ListBackfills: %v", err)
 			return
@@ -792,7 +873,19 @@ func main() {
 
 	kb := ui.NewKeyBindings(tviewApp, mainLayout, store)
 
+	// mayWrite reports whether actions are allowed, and tells the user if not. The
+	// client refuses them anyway; this saves filling in a form for nothing.
+	mayWrite := func() bool {
+		if client.ReadOnly() {
+			mainLayout.StatusBar().SetStatus("[yellow]Read-only mode: nothing was changed.[-]")
+		}
+		return !client.ReadOnly()
+	}
+
 	kb.SetOnTrigger(func(dagId string) {
+		if !mayWrite() {
+			return
+		}
 		mainLayout.ShowTriggerModal(dagId, func(params layout.TriggerParams) {
 			go func() {
 				ctx := context.Background()
@@ -805,11 +898,12 @@ func main() {
 						body["conf"] = conf
 					}
 				}
-				_, err := client.TriggerDAGRun(ctx, dagId, body)
+				run, err := client.TriggerDAGRun(ctx, dagId, body)
 				dispatcher.Post(func() {
 					if err != nil {
 						mainLayout.StatusBar().SetError(fmt.Sprintf("Trigger failed: %v", err))
 					} else {
+						watch.Triggered(*run)
 						mainLayout.StatusBar().SetStatus(fmt.Sprintf("[green]DAG %s triggered[-]", dagId))
 					}
 				})
@@ -818,6 +912,9 @@ func main() {
 	})
 
 	kb.SetOnPause(func(dagId string) {
+		if !mayWrite() {
+			return
+		}
 		var dag models.DAG
 		for _, d := range store.GetDAGs() {
 			if d.DagId == dagId {
@@ -862,6 +959,9 @@ func main() {
 	kb.SetOnCalendarRefresh(func() { backfills.SyncCalendar(true) })
 
 	kb.SetOnBackfillCancel(func(id int) {
+		if !mayWrite() {
+			return
+		}
 		mainLayout.ShowBackfillCancelModal(id, func() {
 			go func() {
 				if err := client.CancelBackfill(context.Background(), id); err != nil {
@@ -877,6 +977,9 @@ func main() {
 	})
 
 	kb.SetOnBackfillPause(func(id int) {
+		if !mayWrite() {
+			return
+		}
 		go func() {
 			if err := client.PauseBackfill(context.Background(), id); err != nil {
 				dispatcher.Post(func() {
@@ -887,6 +990,9 @@ func main() {
 	})
 
 	kb.SetOnBackfillUnpause(func(id int) {
+		if !mayWrite() {
+			return
+		}
 		go func() {
 			if err := client.UnpauseBackfill(context.Background(), id); err != nil {
 				dispatcher.Post(func() {
@@ -927,12 +1033,17 @@ func main() {
 	kb.SetOnLogTry(logs.SwitchTry)
 	kb.SetOnRerun(actions.Rerun)
 	kb.SetOnWhy(actions.Why)
+	kb.SetOnAssets(actions.Assets)
+	kb.SetOnCopyURL(actions.CopyURL)
+	kb.SetOnImportErrors(func() {
+		mainLayout.ShowLongText(" Import errors ", views.DescribeImportErrors(importErrors))
+	})
 
 	kb.SetOnRefresh(func() {
 		runWindow.Reset()
 		runHistory.Reset()
 		ctx := context.Background()
-		for _, fetch := range []func(context.Context){fetchDAGs, fetchRollup, fetchHealth, fetchPools} {
+		for _, fetch := range []func(context.Context){fetchDAGs, fetchRollup, fetchHealth, fetchPools, fetchImportErrors} {
 			go fetch(ctx)
 		}
 		dagId, runId := store.SelectedDAG(), store.SelectedRun()
@@ -959,6 +1070,7 @@ func main() {
 	poller.Fixed(dagInterval, true, fetchRollup)
 	poller.Fixed(healthInterval, true, fetchHealth)
 	poller.Fixed(poolsInterval, true, fetchPools)
+	poller.Fixed(30*time.Second, true, fetchImportErrors)
 
 	// Dynamic: Runs (restart on DAG selection)
 	store.Subscribe(state.EventDAGSelected, func(_ any) {
@@ -987,7 +1099,7 @@ func main() {
 
 		// 2) One-shot fresh fetch so first-entry isn't blank for 5s.
 		fetch := func(ctx context.Context) {
-			bfs, err := loadBackfills(ctx, client, dagId)
+			bfs, err := progress.Load(ctx, dagId, time.Now())
 			if err != nil {
 				log.Printf("[ERROR] ListBackfills: %v", err)
 				return
@@ -1035,6 +1147,7 @@ func main() {
 	}()
 
 	// Show connection status in header
+	mainLayout.Header().SetServer(cfg.Server, cfg.Airflow.ReadOnly)
 	mainLayout.Header().SetConnection(cfg.Airflow.BaseURL, true)
 
 	if err := tviewApp.SetRoot(mainLayout.Root(), true).EnableMouse(true).Run(); err != nil {
@@ -1074,8 +1187,11 @@ func windowLabel(d time.Duration) string {
 }
 
 func selectedRun(store *state.Store) models.DAGRun {
-	dagId := store.SelectedDAG()
-	runId := store.SelectedRun()
+	return knownRun(store, store.SelectedDAG(), store.SelectedRun())
+}
+
+// knownRun returns what is known about a run, which may be no more than its name.
+func knownRun(store *state.Store, dagId, runId string) models.DAGRun {
 	// A run opened from another screen may be older than the DAG's own list.
 	recent, _ := store.GetRecentRuns()
 	for _, r := range slices.Concat(store.GetDAGRuns(dagId), recent) {

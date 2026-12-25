@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"slices"
 	"time"
 
@@ -22,6 +24,13 @@ type taskActions struct {
 	post   func(func())
 	layout *layout.MainLayout
 	logs   *logPane
+	// watch reports when a run started over has ended.
+	watch *runWatch
+	// open shows a run of any DAG.
+	open func(dagId, runId string)
+	// webBase is the address of Airflow's own UI, and copy fills the clipboard.
+	webBase string
+	copy    func(text string) (sent int, truncated bool, err error)
 	// refresh reloads what shows a run after its tasks were reset. It blocks, so
 	// it is called off the UI goroutine.
 	refresh func(dagId, runId string)
@@ -94,6 +103,56 @@ func (a *taskActions) dag(dagId string) models.DAG {
 	return models.DAG{DagId: dagId}
 }
 
+// runUnderCursor is underCursor for actions on runs, which need no task.
+func (a *taskActions) runUnderCursor() (target views.RerunTarget, ok bool) {
+	target, _, ok = a.underCursor()
+	if tab := a.store.ActiveTab(); !ok && (tab == "tasks" || tab == "logs") && !a.layout.Tasks().IsGridMode() {
+		// The run is what counts, whether or not the cursor is on a task.
+		target = views.RerunTarget{DagId: a.store.SelectedDAG(), RunId: a.store.SelectedRun()}
+		ok = target.RunId != ""
+	}
+	if a.store.ActiveTab() == "backfills" && a.layout.Backfills().IsCalendarMode() {
+		run, found := a.layout.Backfills().Calendar().RunUnderCursor()
+		target, ok = views.RerunTarget{DagId: run.DagId, RunId: run.RunId}, found
+	}
+	return target, ok
+}
+
+// Assets shows which runs triggered the one under the cursor through an asset, and
+// which it triggered itself.
+func (a *taskActions) Assets() {
+	target, ok := a.runUnderCursor()
+	if !ok {
+		a.layout.StatusBar().SetStatus("[yellow]Put the cursor on a run to see what triggered it.[-]")
+		return
+	}
+	view := views.NewAssetTraceView(target.DagId, target.RunId, func(dagId, runId string) {
+		a.layout.DismissModal()
+		a.open(dagId, runId)
+	})
+	a.layout.ShowAssetTrace(view)
+	go func() {
+		ctx := context.Background()
+		var t views.AssetTrace
+		t.TriggeredBy, t.ByErr = a.client.GetTriggeringEvents(ctx, target.DagId, target.RunId)
+		produced, err := a.client.GetEventsOfRun(ctx, target.DagId, target.RunId)
+		if err == nil {
+			t.Produced, t.More = produced.AssetEvents, max(produced.TotalEntries-len(produced.AssetEvents), 0)
+		}
+		t.ByErr, t.ProducedErr = explainAssetError(t.ByErr), explainAssetError(err)
+		a.post(func() { view.Update(t) })
+	}()
+}
+
+// explainAssetError hints at a bug of Airflow 3.2, the likely cause: it fails to list an asset event as
+// long as a run that the event triggered has not started.
+func explainAssetError(err error) error {
+	if status := (*api.StatusError)(nil); errors.As(err, &status) && status.Code == http.StatusInternalServerError {
+		return errors.New("Airflow failed (500), as 3.2 does until all triggered runs have started.")
+	}
+	return err
+}
+
 // Rerun opens the rerun dialog for whatever is under the cursor.
 func (a *taskActions) Rerun() {
 	target, _, ok := a.underCursor()
@@ -101,7 +160,7 @@ func (a *taskActions) Rerun() {
 		a.layout.StatusBar().SetStatus("[yellow]Put the cursor on a run or a task to rerun it.[-]")
 		return
 	}
-	target.DAGPaused = a.dag(target.DagId).IsPaused
+	target.DAGPaused, target.ReadOnly = a.dag(target.DagId).IsPaused, a.client.ReadOnly()
 
 	var view *views.RerunView
 	var cancel context.CancelFunc = func() {}
@@ -124,7 +183,9 @@ func (a *taskActions) Rerun() {
 		a.layout.DismissModal()
 		a.layout.StatusBar().SetStatus("Rerunning...")
 		go func() {
-			cleared, err := a.client.ClearTasks(context.Background(), target.DagId, target.RunId, tis, options.OnlyFailed)
+			ctx := context.Background()
+			before, beforeErr := a.client.GetDAGRun(ctx, target.DagId, target.RunId)
+			cleared, err := a.client.ClearTasks(ctx, target.DagId, target.RunId, tis, options.OnlyFailed)
 			a.post(func() {
 				switch {
 				case err != nil:
@@ -133,6 +194,9 @@ func (a *taskActions) Rerun() {
 				case len(cleared) == 0:
 					a.layout.StatusBar().SetStatus("[yellow]Nothing was rerun: the tasks have changed in the meantime.[-]")
 				default:
+					if beforeErr == nil {
+						a.watch.Started(*before)
+					}
 					a.layout.StatusBar().SetStatus(fmt.Sprintf("[green]%s: %s will run again[-]", target.DagId, views.CountTasks(len(cleared))))
 				}
 			})

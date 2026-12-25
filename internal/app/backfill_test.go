@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,7 @@ type fakeCalendar struct {
 	perDay  int
 	dryErr  error
 	total   int            // pretended number of runs
+	refuse  string         // a run type it answers 422 to
 	undated *models.DAGRun // answers the queries by run_after
 	lists   []api.ListOptions
 	dryRuns []models.BackfillRequest
@@ -58,6 +60,9 @@ func (f *fakeCalendar) GetDAGDetails(context.Context, string) (*models.DAGDetail
 
 func (f *fakeCalendar) GetDAGRuns(_ context.Context, _ string, opts *api.ListOptions) (*models.DAGRunCollection, error) {
 	f.lists = append(f.lists, *opts)
+	if f.refuse != "" && slices.Contains(opts.RunTypes, f.refuse) {
+		return nil, &api.StatusError{Code: 422}
+	}
 	if f.undated != nil && !opts.RunAfterGte.IsZero() {
 		return &models.DAGRunCollection{DAGRuns: []models.DAGRun{*f.undated}, TotalEntries: 1}, nil
 	}
@@ -158,6 +163,27 @@ func TestRunCalendarFindsUndatedRuns(t *testing.T) {
 		if got != c.want || f.lists[0].LogicalDateGte.IsZero() != c.partitioned {
 			t.Errorf("%+v: second query %q, first %+v", c, got, f.lists[0])
 		}
+	}
+}
+
+// Airflow 3.1 does not know the run type for materialized assets.
+func TestRunCalendarOnOlderAirflow(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	f := &fakeCalendar{refuse: "asset_materialization"}
+	f.dag.TimetableSummary = "0 3 * * *"
+	c := NewRunCalendar(f)
+	for i := range 2 {
+		f.lists = nil
+		if _, err := c.Load(context.Background(), metrics.CalendarPage{DagId: "etl"}, now, false); err != nil {
+			t.Fatal(err)
+		}
+		if want := 3 - i; len(f.lists) != want { // refused once, then remembered
+			t.Errorf("load %d: %d requests, want %d", i, len(f.lists), want)
+		}
+	}
+	f.refuse = "manual"
+	if _, err := c.Load(context.Background(), metrics.CalendarPage{DagId: "etl"}, now, true); err == nil {
+		t.Error("another refusal was hidden")
 	}
 }
 

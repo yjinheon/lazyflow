@@ -20,6 +20,9 @@ func TestFleetView(t *testing.T) {
 	}
 	v := NewFleetView()
 	v.render(now)
+	if v.Selected() != "" {
+		t.Errorf("%q selected before any data", v.Selected())
+	}
 	if got := v.table.GetCell(1, 0).Text; !strings.Contains(got, "Loading") {
 		t.Fatalf("before any data: %q", got)
 	}
@@ -59,7 +62,7 @@ func TestFleetView(t *testing.T) {
 		t.Errorf("24h window: bad at %q, want 0%%", v.table.GetCell(1, 4).Text)
 	}
 	v.table.InputHandler()(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), nil)
-	if opened != "good" {
+	if opened != "good" || v.Selected() != "good" {
 		t.Errorf("Enter opened %q, want good", opened)
 	}
 }

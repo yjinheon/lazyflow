@@ -55,6 +55,14 @@ func NewFleetView() *FleetView {
 
 func (v *FleetView) SetOnSelected(fn func(dagId string)) { v.onSelected = fn }
 
+// Selected returns the DAG under the cursor, or "".
+func (v *FleetView) Selected() string {
+	if row, _ := v.table.GetSelection(); row > 0 && row <= len(v.rows) {
+		return v.rows[row-1].DagId
+	}
+	return ""
+}
+
 // UpdateDAGs replaces the DAGs to list.
 func (v *FleetView) UpdateDAGs(dags []models.DAG) {
 	v.dags, v.dirty = dags, true
@@ -81,10 +89,7 @@ func (v *FleetView) Draw(screen tcell.Screen) {
 }
 
 func (v *FleetView) render(now time.Time) {
-	selected := ""
-	if row, _ := v.table.GetSelection(); row > 0 && row <= len(v.rows) {
-		selected = v.rows[row-1].DagId
-	}
+	selected := v.Selected()
 	v.table.Clear()
 	if !v.loaded || len(v.dags) == 0 {
 		v.rows = nil
