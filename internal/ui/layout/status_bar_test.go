@@ -148,7 +148,7 @@ func TestStatusBarHintsAreContextual(t *testing.T) {
 	}
 
 	s.SetContext("tasks", true)
-	if got := renderBar(t, s, 160); !strings.Contains(got, "g:gantt") {
+	if got := renderBar(t, s, 160); !strings.Contains(got, "g:grid") {
 		t.Errorf("tasks hint missing\n  got=%q", got)
 	}
 }

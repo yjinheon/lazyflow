@@ -395,14 +395,16 @@ func buildHints(tab string, hasDAG bool) (string, int) {
 	case "backfills":
 		keys = append(keys, [2]string{"c", "cancel"}, [2]string{"u", "unpause"})
 	case "monitor":
-		keys = append(keys, [2]string{"[", "prev"}, [2]string{"]", "next"}, [2]string{"r", "refresh"})
+		keys = append(keys, [2]string{"g", "fleet/DAG"}, [2]string{"[", "prev"}, [2]string{"]", "next"}, [2]string{"r", "refresh"})
+	case "runs":
+		keys = append(keys, [2]string{"T", "gantt"})
 	case "tasks":
-		keys = append(keys, [2]string{"g", "gantt"})
+		keys = append(keys, [2]string{"g", "grid"})
 	case "lineage":
 		keys = append(keys, [2]string{"g", "graph"})
 	}
-	if len(keys) == 0 {
-		keys = append(keys, [2]string{"Enter", "select a DAG"})
+	if !hasDAG {
+		keys = append([][2]string{{"Enter", "select a DAG"}}, keys...)
 	}
 
 	parts := make([]string, 0, len(keys))

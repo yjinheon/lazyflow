@@ -92,8 +92,11 @@ CREATE INDEX IF NOT EXISTS idx_task_instances_run
 `
 
 // taskInstancesV2 rebuilds the v1 table, whose key lacked map_index and so kept
-// only one instance per mapped task. Dropping the old table drops its indexes.
+// only one instance per mapped task. The old indexes go first because they would
+// otherwise keep their names and stop the new ones from being created.
 const taskInstancesV2 = `
+DROP INDEX IF EXISTS idx_task_instances_dag_time;
+DROP INDEX IF EXISTS idx_task_instances_run;
 ALTER TABLE task_instances RENAME TO task_instances_v1;
 ` + taskInstancesSchema + `
 INSERT INTO task_instances (
@@ -557,6 +560,14 @@ ON CONFLICT(dag_id, run_id, task_id, map_index) DO UPDATE SET
 		return err
 	}
 	defer stmt.Close()
+	// Until a mapped task expands, Airflow lists it once with map_index -1; that
+	// placeholder is gone as soon as real indexes exist.
+	unexpanded, err := tx.PrepareContext(ctx, `
+DELETE FROM task_instances WHERE dag_id = ? AND run_id = ? AND task_id = ? AND map_index = -1`)
+	if err != nil {
+		return err
+	}
+	defer unexpanded.Close()
 	for _, ti := range tasks {
 		did := dagId
 		if ti.DagId != "" {
@@ -565,6 +576,11 @@ ON CONFLICT(dag_id, run_id, task_id, map_index) DO UPDATE SET
 		rid := runId
 		if ti.RunId != "" {
 			rid = ti.RunId
+		}
+		if ti.MapIndex >= 0 {
+			if _, err := unexpanded.ExecContext(ctx, did, rid, ti.TaskId); err != nil {
+				return err
+			}
 		}
 		raw, _ := json.Marshal(ti)
 		if _, err := stmt.ExecContext(ctx, did, rid, ti.TaskId, ti.MapIndex, ti.State, formatTimePtr(ti.StartDate), formatTimePtr(ti.EndDate), formatTimePtr(ti.QueuedDttm), taskDuration(ti).Milliseconds(), queueDuration(ti).Milliseconds(), ti.TryNumber, ti.Operator, ti.Pool, ti.Queue, ti.Hostname, formatTime(time.Now()), string(raw)); err != nil {

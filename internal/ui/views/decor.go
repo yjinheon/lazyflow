@@ -35,3 +35,14 @@ func setEmptyHint(tbl *tview.Table, msg string) {
 		SetSelectable(false).
 		SetExpansion(1))
 }
+
+// keepFirstColumn undoes the column a mouse click selects in a table of whole
+// rows. tview would skip a row on the next arrow key if that column is not
+// selectable or lies outside the table.
+func keepFirstColumn(tbl *tview.Table) {
+	tbl.SetSelectionChangedFunc(func(row, column int) {
+		if column != 0 {
+			tbl.Select(row, 0)
+		}
+	})
+}

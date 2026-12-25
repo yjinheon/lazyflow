@@ -73,3 +73,18 @@ func TestComputeCriticalPath_tieBreakDeterministic(t *testing.T) {
 		t.Fatalf("tie-break should pick 'b', got %+v", got)
 	}
 }
+
+func TestComputeCriticalPath_mappedTaskUsesSlowestInstance(t *testing.T) {
+	t0 := time.Date(2026, 5, 23, 10, 0, 0, 0, time.UTC)
+	got := ComputeCriticalPath(
+		[]models.Task{taskOf("a"), taskOf("m", "a"), taskOf("x", "a")},
+		[]models.TaskInstance{
+			tiOf("a", "success", t0, t0.Add(time.Second)),
+			tiOf("m", "success", t0, t0.Add(time.Hour)),
+			tiOf("m", "success", t0, t0.Add(time.Second)),
+			tiOf("x", "success", t0, t0.Add(time.Minute)),
+		}, t0)
+	if !got["m"] || got["x"] {
+		t.Fatalf("critical path=%v, want a and m", got)
+	}
+}

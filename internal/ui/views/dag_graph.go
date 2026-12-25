@@ -156,7 +156,7 @@ func renderGraph(tasks []models.Task, stateOf func(taskId string) NodeState, wid
 		b.WriteByte('\n')
 	}
 	if truncated > 0 {
-		fmt.Fprintf(&b, "[gray]… %d more stage(s) - press g for tree view[-]\n", truncated)
+		fmt.Fprintf(&b, "[gray]… %d more stage(s), all listed in the Lineage tree[-]\n", truncated)
 	}
 	return b.String()
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/yjinheon/lazyflow/internal/debugutil"
 	"github.com/yjinheon/lazyflow/internal/state"
 	"github.com/yjinheon/lazyflow/internal/ui/layout"
+	"github.com/yjinheon/lazyflow/internal/ui/views"
 )
 
 var tabNames = []struct {
@@ -51,6 +52,7 @@ type KeyBindings struct {
 	onBackfillUnpause func(id int)
 	onMonitorWindow   func(delta int)
 	onMonitorRefresh  func()
+	onGridOpened      func()
 }
 
 func NewKeyBindings(app *tview.Application, l *layout.MainLayout, s *state.Store) *KeyBindings {
@@ -66,6 +68,7 @@ func (kb *KeyBindings) SetOnBackfillPause(fn func(int))   { kb.onBackfillPause =
 func (kb *KeyBindings) SetOnBackfillUnpause(fn func(int)) { kb.onBackfillUnpause = fn }
 func (kb *KeyBindings) SetOnMonitorWindow(fn func(int))   { kb.onMonitorWindow = fn }
 func (kb *KeyBindings) SetOnMonitorRefresh(fn func())     { kb.onMonitorRefresh = fn }
+func (kb *KeyBindings) SetOnGridOpened(fn func())         { kb.onGridOpened = fn }
 
 // Install registers the global input capture on the tview application.
 func (kb *KeyBindings) Install() {
@@ -111,6 +114,10 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 		}
 	}
 
+	if kb.layout.IsGanttVisible() {
+		return kb.handleGantt(event)
+	}
+
 	// Special keys
 	switch event.Key() {
 	case tcell.KeyCtrlC:
@@ -130,6 +137,10 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 				kb.switchToTab("tasks")
 				return nil
 			case "tasks":
+				if kb.layout.Tasks().IsGridMode() {
+					kb.showGrid(false)
+					return nil
+				}
 				kb.switchToTab("runs")
 				return nil
 			}
@@ -181,25 +192,31 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 		kb.app.SetFocus(kb.layout.ActiveTabPrimitive())
 		return nil
 	case 'g':
-		// Consumed only where it toggles a view; elsewhere it stays tview's jump-to-top.
-		switch kb.store.ActiveTab() {
-		case "tasks":
-			kb.store.SetGanttMode(!kb.store.GanttMode())
+		// Consumed only where it toggles a view; elsewhere, the DAG list included,
+		// it stays tview's jump-to-top.
+		tab := kb.store.ActiveTab()
+		if tab != "lineage" && !kb.inTabArea() {
+			return event
+		}
+		switch tab {
 		case "lineage":
 			on := !kb.layout.Lineage().IsGraphMode()
 			kb.layout.Lineage().SetGraphMode(on)
 			if on {
-				dagId := kb.store.SelectedDAG()
-				runId := kb.store.SelectedRun()
-				stateByTask := map[string]string{}
-				for _, ti := range kb.store.GetTaskInstances(dagId, runId) {
-					stateByTask[ti.TaskId] = ti.State
-				}
-				kb.layout.Lineage().UpdateGraph(stateByTask)
+				tis := kb.store.GetTaskInstances(kb.store.SelectedDAG(), kb.store.SelectedRun())
+				kb.layout.Lineage().UpdateGraph(views.StateByTask(tis))
 			}
+		case "tasks":
+			kb.showGrid(!kb.layout.Tasks().IsGridMode())
+		case "monitor":
+			kb.layout.ShowFleet(!kb.layout.IsFleetVisible())
+			kb.app.SetFocus(kb.layout.ActiveTabPrimitive())
 		default:
 			return event
 		}
+		return nil
+	case 'T':
+		kb.layout.ShowGantt()
 		return nil
 
 	// DAG filters
@@ -300,6 +317,36 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 	return event
 }
 
+// handleGantt covers the full-screen gantt. Keys it does not know go to the
+// gantt itself, so none of the main layout's shortcuts fire behind it.
+func (kb *KeyBindings) handleGantt(event *tcell.EventKey) *tcell.EventKey {
+	switch event.Key() {
+	case tcell.KeyCtrlC:
+		kb.app.Stop()
+		return nil
+	case tcell.KeyEsc:
+		kb.layout.HideGantt()
+		return nil
+	case tcell.KeyF5:
+		if kb.onRefresh != nil {
+			kb.onRefresh()
+		}
+		return nil
+	}
+	switch event.Rune() {
+	case 'T':
+		kb.layout.HideGantt()
+		return nil
+	case '[':
+		kb.layout.Gantt().CycleWindow(-1)
+		return nil
+	case ']':
+		kb.layout.Gantt().CycleWindow(1)
+		return nil
+	}
+	return event
+}
+
 // focusRing is the ordered set of panels Tab / Shift+Tab cycle through, so every
 // panel (and thus every feature) is reachable by keyboard alone. The active
 // bottom tab is resolved dynamically since it changes with the selected tab.
@@ -362,6 +409,14 @@ var cycleTabNames = func() []string {
 }()
 
 // switchToTab activates a bottom tab and moves focus into it.
+func (kb *KeyBindings) showGrid(on bool) {
+	kb.layout.Tasks().SetGridMode(on)
+	kb.app.SetFocus(kb.layout.ActiveTabPrimitive())
+	if on && kb.onGridOpened != nil {
+		kb.onGridOpened()
+	}
+}
+
 func (kb *KeyBindings) switchToTab(name string) {
 	kb.layout.SwitchTab(name)
 	kb.store.SetActiveTab(name)

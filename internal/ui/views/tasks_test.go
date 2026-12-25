@@ -37,26 +37,18 @@ func TestTasksViewUpdateDefinitions_rendersDAGTasks(t *testing.T) {
 	}
 }
 
-// TestTasksViewModes covers the three faces of the tab: definitions when no run
-// is selected, the run dashboard once one is, and gantt on top of either.
+// TestTasksViewModes covers the two faces of the tab: definitions when no run
+// is selected, the run dashboard once one is.
 func TestTasksViewModes(t *testing.T) {
 	v := NewTasksView()
 	v.UpdateDefinitions("etl", []models.Task{{TaskId: "extract"}})
 
-	v.UpdateRun(models.DAGRun{RunId: "run-1"},
-		[]models.TaskInstance{{TaskId: "extract", State: "success"}}, nil, nil)
+	v.UpdateRun(RunData{
+		Run:       models.DAGRun{RunId: "run-1"},
+		Instances: []models.TaskInstance{{TaskId: "extract", State: "success"}},
+	})
 	if name, _ := v.GetFrontPage(); name != tasksPageRun {
 		t.Fatalf("after UpdateRun page=%q, want %q", name, tasksPageRun)
-	}
-
-	v.SetGanttMode(true)
-	if name, _ := v.GetFrontPage(); name != tasksPageGantt {
-		t.Fatalf("gantt page=%q, want %q", name, tasksPageGantt)
-	}
-
-	v.SetGanttMode(false)
-	if name, _ := v.GetFrontPage(); name != tasksPageRun {
-		t.Fatalf("back from gantt page=%q, want %q", name, tasksPageRun)
 	}
 
 	// A new DAG drops the run, so the tab falls back to definitions.
@@ -72,8 +64,10 @@ func TestTasksViewFocusReachesActiveWidget(t *testing.T) {
 	app := tview.NewApplication()
 	v := NewTasksView()
 
-	v.UpdateRun(models.DAGRun{RunId: "run-1"},
-		[]models.TaskInstance{{TaskId: "extract", State: "success"}}, nil, nil)
+	v.UpdateRun(RunData{
+		Run:       models.DAGRun{RunId: "run-1"},
+		Instances: []models.TaskInstance{{TaskId: "extract", State: "success"}},
+	})
 	app.SetFocus(v)
 	if app.GetFocus() != tview.Primitive(v.run.taskList) {
 		t.Fatalf("run mode focus = %T, want the dashboard task list", app.GetFocus())
@@ -91,8 +85,10 @@ func TestTasksViewOnSelected_firesFromRunDashboard(t *testing.T) {
 	var got string
 	v.SetOnSelected(func(taskId string) { got = taskId })
 
-	v.UpdateRun(models.DAGRun{RunId: "run-1"},
-		[]models.TaskInstance{{TaskId: "extract", State: "success"}}, nil, nil)
+	v.UpdateRun(RunData{
+		Run:       models.DAGRun{RunId: "run-1"},
+		Instances: []models.TaskInstance{{TaskId: "extract", State: "success"}},
+	})
 	// The dashboard's own task callback must route out through the tab.
 	v.run.onTaskSel("extract")
 

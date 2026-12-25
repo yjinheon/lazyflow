@@ -10,39 +10,40 @@ import (
 )
 
 // TasksView is the tasks tab. It shows the DAG's task definitions when no run
-// is selected, the run dashboard once one is, and the Gantt chart under `g`.
+// is selected and the run dashboard once one is. The grid covers either while it
+// is switched on.
 type TasksView struct {
 	*tview.Pages
 
 	table *tview.Table
-	gantt *GanttView
 	run   *ExecutionView
+	grid  *RunGridView
 
 	taskDefinitions []models.Task
 	activeTaskId    string
 	hasRun          bool
-	ganttMode       bool
+	gridOn          bool
 	onSelected      func(taskId string)
 }
 
 const (
-	tasksPageDefs  = "definitions"
-	tasksPageRun   = "run"
-	tasksPageGantt = "gantt"
+	tasksPageDefs = "definitions"
+	tasksPageRun  = "run"
+	tasksPageGrid = "grid"
 )
 
 func NewTasksView() *TasksView {
 	v := &TasksView{
 		Pages: tview.NewPages(),
 		table: tview.NewTable(),
-		gantt: NewGanttView(),
 		run:   NewExecutionView(),
+		grid:  NewRunGridView(),
 	}
 	v.setupTable()
 	v.run.SetOnTaskSelected(v.selectTask)
 	v.AddPage(tasksPageDefs, v.table, true, true)
 	v.AddPage(tasksPageRun, v.run.Root(), true, false)
-	v.AddPage(tasksPageGantt, v.gantt, true, false)
+	v.AddPage(tasksPageGrid, v.grid, true, false)
 	return v
 }
 
@@ -108,20 +109,31 @@ func (v *TasksView) SetOnSelected(handler func(taskId string)) {
 
 // showActive brings the page matching the current mode to the front.
 func (v *TasksView) showActive() {
-	switch {
-	case v.ganttMode:
-		v.SwitchToPage(tasksPageGantt)
-	case v.hasRun:
-		v.SwitchToPage(tasksPageRun)
-	default:
-		v.SwitchToPage(tasksPageDefs)
+	if v.gridOn {
+		v.SwitchToPage(tasksPageGrid)
+		return
 	}
+	if v.hasRun {
+		v.SwitchToPage(tasksPageRun)
+		return
+	}
+	v.SwitchToPage(tasksPageDefs)
 }
 
+// SetGridMode shows or leaves the grid of recent runs.
+func (v *TasksView) SetGridMode(on bool) {
+	v.gridOn = on
+	v.showActive()
+}
+
+func (v *TasksView) IsGridMode() bool { return v.gridOn }
+
+func (v *TasksView) Grid() *RunGridView { return v.grid }
+
 // UpdateRun renders the run dashboard for the selected run.
-func (v *TasksView) UpdateRun(run models.DAGRun, tis []models.TaskInstance, defs []models.Task, onCritical map[string]bool) {
-	v.hasRun = run.RunId != ""
-	v.run.UpdateRun(run, tis, defs, onCritical)
+func (v *TasksView) UpdateRun(data RunData) {
+	v.hasRun = data.Run.RunId != ""
+	v.run.UpdateRun(data)
 	v.showActive()
 }
 
@@ -165,17 +177,6 @@ func (v *TasksView) UpdateDefinitions(dagId string, tasks []models.Task) {
 			SetTextColor(t.PrimaryText).SetBackgroundColor(bg))
 	}
 	v.showActive()
-}
-
-// SetGanttMode switches which child page is visible.
-func (v *TasksView) SetGanttMode(on bool) {
-	v.ganttMode = on
-	v.showActive()
-}
-
-// UpdateGantt forwards a fresh render to the embedded GanttView.
-func (v *TasksView) UpdateGantt(runId string, tis []models.TaskInstance, onCritical map[string]bool) {
-	v.gantt.Update(runId, tis, onCritical)
 }
 
 // Run exposes the run dashboard so callers can push logs into its preview pane.

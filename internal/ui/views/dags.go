@@ -92,6 +92,21 @@ func (v *DagListView) SetOnSelected(handler func(dagId string)) {
 	v.onSelected = handler
 }
 
+// Choose selects dagId as if the user had pressed Enter on its row. The cursor
+// follows when the row is visible under the current filter.
+func (v *DagListView) Choose(dagId string) {
+	for i, d := range v.dags {
+		if d.DagId == dagId {
+			v.Select(i+1, 0)
+			break
+		}
+	}
+	v.setActiveDag(dagId)
+	if v.onSelected != nil {
+		v.onSelected(dagId)
+	}
+}
+
 // SetFilter changes the active filter and re-renders.
 func (v *DagListView) SetFilter(mode string) {
 	v.filterMode = mode

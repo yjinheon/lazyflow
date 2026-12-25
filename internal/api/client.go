@@ -18,20 +18,21 @@ import (
 
 // Airflow 3 API v2 endpoints
 const (
-	EndpointDAGs          = "/api/v2/dags"
-	EndpointDAGRuns       = "/api/v2/dags/%s/dagRuns"
-	EndpointAllDAGRuns    = "/api/v2/dags/~/dagRuns"
-	EndpointTaskInstances = "/api/v2/dags/%s/dagRuns/%s/taskInstances"
-	EndpointTasks         = "/api/v2/dags/%s/tasks"
-	EndpointTaskLogs      = "/api/v2/dags/%s/dagRuns/%s/taskInstances/%s/logs/%d"
-	EndpointHealth        = "/api/v2/monitor/health"
-	EndpointDAGSource     = "/api/v2/dagSources/%s"
-	EndpointConfig        = "/api/v2/config"
-	EndpointConnections   = "/api/v2/connections"
-	EndpointVariables     = "/api/v2/variables"
-	EndpointAuthToken     = "/auth/token"
-	EndpointBackfills     = "/api/v2/backfills"
-	EndpointPools         = "/api/v2/pools"
+	EndpointDAGs              = "/api/v2/dags"
+	EndpointDAGRuns           = "/api/v2/dags/%s/dagRuns"
+	EndpointAllDAGRuns        = "/api/v2/dags/~/dagRuns"
+	EndpointTaskInstances     = "/api/v2/dags/%s/dagRuns/%s/taskInstances"
+	EndpointTaskInstanceBatch = "/api/v2/dags/~/dagRuns/~/taskInstances/list"
+	EndpointTasks             = "/api/v2/dags/%s/tasks"
+	EndpointTaskLogs          = "/api/v2/dags/%s/dagRuns/%s/taskInstances/%s/logs/%d"
+	EndpointHealth            = "/api/v2/monitor/health"
+	EndpointDAGSource         = "/api/v2/dagSources/%s"
+	EndpointConfig            = "/api/v2/config"
+	EndpointConnections       = "/api/v2/connections"
+	EndpointVariables         = "/api/v2/variables"
+	EndpointAuthToken         = "/auth/token"
+	EndpointBackfills         = "/api/v2/backfills"
+	EndpointPools             = "/api/v2/pools"
 )
 
 type Client struct {
@@ -96,6 +97,9 @@ type ListOptions struct {
 	// RunAfterGte filters dag runs to run_after >= this instant. Zero = no filter.
 	// Prefer it over logical_date, which is null for asset-triggered runs.
 	RunAfterGte time.Time
+	// StartDateGte keeps only what started at or after this instant, which also
+	// leaves out anything not started yet. Zero = no filter.
+	StartDateGte time.Time
 	// UpdatedAtGte filters dag runs to those changed since this instant. Zero = no filter.
 	UpdatedAtGte time.Time
 }
@@ -118,6 +122,9 @@ func (o *ListOptions) apply(q url.Values) {
 	}
 	if !o.RunAfterGte.IsZero() {
 		q.Set("run_after_gte", o.RunAfterGte.UTC().Format(time.RFC3339))
+	}
+	if !o.StartDateGte.IsZero() {
+		q.Set("start_date_gte", o.StartDateGte.UTC().Format(time.RFC3339))
 	}
 	if !o.UpdatedAtGte.IsZero() {
 		q.Set("updated_at_gte", o.UpdatedAtGte.UTC().Format(time.RFC3339))
@@ -252,6 +259,21 @@ func (c *Client) GetTaskInstances(ctx context.Context, dagId, runId string, opts
 	var out models.TaskInstanceCollection
 	endpoint := fmt.Sprintf(EndpointTaskInstances, dagId, runId)
 	if err := c.get(ctx, endpoint, opts, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListRunTaskInstances reads one page of the task instances of several runs of a
+// DAG, newest first.
+func (c *Client) ListRunTaskInstances(ctx context.Context, dagId string, runIds []string, offset int) (*models.TaskInstanceCollection, error) {
+	body := map[string]any{
+		"dag_ids": []string{dagId}, "dag_run_ids": runIds,
+		"page_offset": offset, "page_limit": PageSize,
+		"order_by": "-id", // time-ordered UUIDs
+	}
+	var out models.TaskInstanceCollection
+	if err := c.post(ctx, EndpointTaskInstanceBatch, body, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
