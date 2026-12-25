@@ -219,6 +219,36 @@ func TestRerunIgnoresAClickedDAGList(t *testing.T) {
 	}
 }
 
+// The list and its selected backfill stay in the background of the calendar.
+func TestCalendarHidesBackfillActions(t *testing.T) {
+	kb, l, s := newKB(t)
+	calls := ""
+	kb.SetOnBackfillCancel(func(int) { calls += "c" })
+	kb.SetOnBackfillPause(func(int) { calls += "p" })
+	kb.SetOnBackfillUnpause(func(int) { calls += "u" })
+	kb.SetOnPause(func(string) { calls += "P" })
+	s.SelectDAG("etl")
+	s.SelectBackfill(3)
+	press := func(runes string) {
+		for _, r := range runes {
+			kb.handle(key(tcell.KeyRune, r, tcell.ModNone))
+		}
+	}
+	kb.switchToTab("backfills")
+	press("cpu")
+	if calls != "cpu" {
+		t.Fatalf("on the list: %q", calls)
+	}
+	press("gcpu")
+	if !l.Backfills().IsCalendarMode() || !kb.inTabArea() || calls != "cpuP" {
+		t.Fatalf("on the calendar: %q", calls)
+	}
+	kb.handle(key(tcell.KeyEsc, 0, tcell.ModNone))
+	if l.Backfills().IsCalendarMode() || !kb.inTabArea() {
+		t.Error("Esc should go back to the list")
+	}
+}
+
 func TestBracketsSwitchLogTries(t *testing.T) {
 	kb, _, _ := newKB(t)
 	got := 0
@@ -308,6 +338,7 @@ func TestEmptyTableNavigationDoesNotHang(t *testing.T) {
 		l.Execution().TaskList(),
 		l.Gantt(),
 		l.Backfills().List(),
+		l.Backfills().Calendar(),
 		l.Fleet(),
 		l.Failures(),
 		l.Tasks().Grid(),

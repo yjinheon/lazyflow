@@ -32,6 +32,13 @@ Lazyflow is a terminal UI designed to simplify and accelerate interactions with 
 - **Logs of every try**, with the Python traceback. `[` and `]` switch tries.
 - **Lineage graph** toggle for the Lineage tab.
 - **DAG actions** — trigger, pause/unpause, and backfill straight from the UI.
+- **Backfill preview** — `b` lists the runs Airflow would create before it creates
+  any; `y` creates them. Choose missing dates only, failed ones too, or all of them.
+- **Run calendar** — `g` on Backfills shows for each date whether the DAG ran,
+  failed or never ran, by partition where the DAG has partitions. Pick a date, or a
+  range with `v`, and press `b` to backfill it. Partitions are by UTC date, as in
+  Airflow; other DAGs use your local time zone. Missing dates are shown for cron
+  schedules of at most 24 runs a day.
 - **Backfill management** — pause, unpause, and cancel running backfills.
 - **Cluster / pool panel** with a compact-vs-table view toggle.
 - **Auto-refresh** with per-resource intervals; manual refresh on demand.
@@ -134,7 +141,7 @@ Number keys work anywhere, including inside a run drill-down.
 | 9 | Variables |
 | 0 | Config |
 | B | Backfills (alias) |
-| g | With focus in the tab: Tasks: grid of the last 20 runs. Monitor: all DAGs (fleet), failures, the selected DAG. Lineage: graph |
+| g | With focus in the tab: Tasks: grid of the last 20 runs. Monitor: all DAGs (fleet), failures, the selected DAG. Backfills: calendar. Lineage: graph |
 | T | DAG run gantt, full screen (`[` / `]` window, Enter opens the DAG's runs, Esc closes) |
 | Shift+← / Shift+→ | Previous / next tab |
 | < / > | Previous / next tab (for terminals that swallow Shift+arrows) |
@@ -176,6 +183,17 @@ These act on the row or cell under the cursor, with focus in the tab.
 | p / u | Pause / unpause selected backfill |
 | c | Cancel selected backfill |
 
+With the calendar open (`g`):
+
+| Key | Action |
+| --- | --- |
+| h j k l · arrows | Move by day / week |
+| v | Start or drop a range |
+| b | Backfill the selected date or range |
+| Enter | Open the date's run |
+| [ / ] | 12 weeks back / forward |
+| r | Look up missing dates again |
+
 ### Monitor Tab
 
 | Key | Action |
@@ -207,6 +225,7 @@ These act on the row or cell under the cursor, with focus in the tab.
 | Esc | Close without running |
 | Enter | Submit when focused outside a JSON text area |
 | Ctrl+J / Ctrl+M | Submit from anywhere in the form |
+| y / e | In a backfill preview: create the listed runs / back to the form |
 
 ## Acknowledgements
 

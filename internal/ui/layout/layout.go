@@ -49,6 +49,8 @@ type MainLayout struct {
 	backfillsView   *views.BackfillsView
 	helpView        *views.HelpView
 	modalOpen       bool
+	overlay         *tview.Pages    // the open dialog over the main layout
+	modalContent    tview.Primitive // what the open dialog shows
 	modalReturn     tview.Primitive // focus to restore when the modal closes
 	searchOpen      bool
 
@@ -265,7 +267,7 @@ func (m *MainLayout) ActiveTabPrimitive() tview.Primitive {
 	case "lineage":
 		return m.lineageView
 	case "backfills":
-		return m.backfillsView.List()
+		return m.backfillsView
 	default:
 		return m.runsView
 	}

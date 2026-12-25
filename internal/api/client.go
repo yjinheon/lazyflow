@@ -31,6 +31,7 @@ const (
 	EndpointVariables     = "/api/v2/variables"
 	EndpointAuthToken     = "/auth/token"
 	EndpointBackfills     = "/api/v2/backfills"
+	EndpointDAGDetails    = "/api/v2/dags/%s/details"
 	EndpointPools         = "/api/v2/pools"
 )
 
@@ -96,6 +97,12 @@ type ListOptions struct {
 	// RunAfterGte filters dag runs to run_after >= this instant. Zero = no filter.
 	// Prefer it over logical_date, which is null for asset-triggered runs.
 	RunAfterGte time.Time
+	RunAfterLte time.Time
+	// LogicalDateGte and Lte leave out runs without a logical date.
+	LogicalDateGte time.Time
+	LogicalDateLte time.Time
+	// RunTypes filters dag runs by type (e.g. "backfill"). Empty = no filter.
+	RunTypes []string
 	// StartDateGte keeps only what started at or after this instant, which also
 	// leaves out anything not started yet. Zero = no filter.
 	StartDateGte time.Time
@@ -119,14 +126,17 @@ func (o *ListOptions) apply(q url.Values) {
 	if o.State != "" {
 		q.Set("state", o.State)
 	}
-	if !o.RunAfterGte.IsZero() {
-		q.Set("run_after_gte", o.RunAfterGte.UTC().Format(time.RFC3339))
+	for _, t := range o.RunTypes {
+		q.Add("run_type", t)
 	}
-	if !o.StartDateGte.IsZero() {
-		q.Set("start_date_gte", o.StartDateGte.UTC().Format(time.RFC3339))
-	}
-	if !o.UpdatedAtGte.IsZero() {
-		q.Set("updated_at_gte", o.UpdatedAtGte.UTC().Format(time.RFC3339))
+	for name, t := range map[string]time.Time{
+		"run_after_gte": o.RunAfterGte, "run_after_lte": o.RunAfterLte,
+		"logical_date_gte": o.LogicalDateGte, "logical_date_lte": o.LogicalDateLte,
+		"start_date_gte": o.StartDateGte, "updated_at_gte": o.UpdatedAtGte,
+	} {
+		if !t.IsZero() {
+			q.Set(name, t.UTC().Format(time.RFC3339))
+		}
 	}
 }
 
@@ -225,6 +235,15 @@ func (c *Client) GetDAGRuns(ctx context.Context, dagId string, opts *ListOptions
 	var out models.DAGRunCollection
 	endpoint := fmt.Sprintf(EndpointDAGRuns, dagId)
 	if err := c.get(ctx, endpoint, opts, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetDAGDetails returns a DAG with its start and end date.
+func (c *Client) GetDAGDetails(ctx context.Context, dagId string) (*models.DAGDetails, error) {
+	var out models.DAGDetails
+	if err := c.get(ctx, fmt.Sprintf(EndpointDAGDetails, url.PathEscape(dagId)), nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -437,7 +456,7 @@ func (c *Client) UnpauseDAG(ctx context.Context, dagId string) error {
 	return c.patch(ctx, fmt.Sprintf(EndpointDAGs+"/%s", dagId), map[string]any{"is_paused": false}, nil)
 }
 
-func (c *Client) CreateBackfill(ctx context.Context, body map[string]any) (*models.BackfillResponse, error) {
+func (c *Client) CreateBackfill(ctx context.Context, body models.BackfillRequest) (*models.BackfillResponse, error) {
 	var out models.BackfillResponse
 	if err := c.post(ctx, EndpointBackfills, body, &out); err != nil {
 		return nil, err

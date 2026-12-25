@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +19,7 @@ import (
 	"github.com/rivo/tview"
 	"github.com/yjinheon/lazyflow/internal/api"
 	"github.com/yjinheon/lazyflow/internal/app"
+	"github.com/yjinheon/lazyflow/internal/metrics"
 	"github.com/yjinheon/lazyflow/internal/state"
 	"github.com/yjinheon/lazyflow/internal/ui/layout"
 	"github.com/yjinheon/lazyflow/internal/ui/views"
@@ -326,5 +329,278 @@ func TestActionsTargetTheRowUnderTheCursor(t *testing.T) {
 	f.layout.Tasks().UpdateRun(views.RunData{Run: runs[1], Instances: instances[:2]})
 	if got, _, ok := a.underCursor(); ok {
 		t.Errorf("acts on the hidden dashboard: %+v", got)
+	}
+}
+
+func init() { time.Local = time.FixedZone("KST", 9*3600) }
+
+// backfillServer answers like Airflow for one DAG and keeps what it was asked.
+type backfillServer struct {
+	mu        sync.Mutex
+	previews  []string
+	creations []string
+	runs      string // the dry run
+	active    bool
+}
+
+func (s *backfillServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/details"):
+		_, _ = w.Write([]byte(`{"dag_id":"etl","timezone":"UTC"}`))
+	case strings.HasSuffix(r.URL.Path, "/dry_run"):
+		s.previews = append(s.previews, string(body))
+		_, _ = w.Write([]byte(`{"backfills":[` + s.runs + `]}`))
+	case r.Method == http.MethodPost:
+		s.creations = append(s.creations, string(body))
+		_, _ = w.Write([]byte(`{"id":5}`))
+	case s.active:
+		_, _ = w.Write([]byte(`{"backfills":[{"id":4,"completed_at":null}]}`))
+	default:
+		_, _ = w.Write([]byte(`{"backfills":[{"id":4,"completed_at":"2026-12-01T00:00:00Z"}]}`))
+	}
+}
+
+func (s *backfillServer) set(runs string, active bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runs, s.active = runs, active
+}
+
+func (s *backfillServer) asked() (previews, creations []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.previews), slices.Clone(s.creations)
+}
+
+const oneRun = `{"logical_date":"2026-12-01T15:00:00Z"}`
+
+func newBackfillFixture(t *testing.T) (*uiFixture, *backfillServer, *backfillActions, chan string) {
+	t.Helper()
+	srv := &backfillServer{runs: oneRun}
+	f := newUIFixture(t, srv.ServeHTTP)
+	refreshed := make(chan string, 4)
+	a := &backfillActions{
+		client: f.client, store: f.store, post: f.post, layout: f.layout, poller: f.poller,
+		calendar: app.NewRunCalendar(f.client), refresh: func(dagId string) { refreshed <- dagId },
+	}
+	f.store.SetDAGs([]models.DAG{{DagId: "etl"}, {DagId: "parts", TimetablePartitioned: true}})
+	f.store.SelectDAG("etl")
+	f.store.SetActiveTab("backfills")
+	f.layout.SwitchTab("backfills")
+	f.layout.Backfills().SetCalendarMode(true)
+	f.app.SetFocus(f.layout.ActiveTabPrimitive())
+	cal := f.layout.Backfills().Calendar()
+	cal.SetDAG("etl")
+	day := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	cal.Update(metrics.CalendarData{
+		CalendarPage: cal.Page(), First: day.AddDate(0, 0, -79), Today: day, Zone: time.UTC,
+		Days: metrics.Calendar{day: {{Run: &models.DAGRun{State: "failed"}}}},
+	})
+	return f, srv, a, refreshed
+}
+
+// openPreview submits the form as filled in and waits for the list.
+func openPreview(t *testing.T, f *uiFixture, a *backfillActions, want string) *views.BackfillPreviewView {
+	t.Helper()
+	params := a.defaults("etl")
+	req, err := backfillRequest("etl", params, a.location("etl"), time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.preview(req, params, a.location("etl"))
+	view := f.app.GetFocus().(*views.BackfillPreviewView)
+	f.until("the preview", func() bool { return strings.Contains(view.GetText(true), want) })
+	return view
+}
+
+// One confirmation creates one backfill: the one that was previewed, for the date
+// picked on the calendar, read as a day in the zone of the calendar.
+func TestBackfillFromTheCalendar(t *testing.T) {
+	f, srv, a, refreshed := newBackfillFixture(t)
+	openPreview(t, f, a, "y creates this run")
+	f.press(tcell.KeyEnter, 0)
+	f.press(tcell.KeyRune, 'y')
+	f.press(tcell.KeyRune, 'y')
+	f.until("the creation", func() bool { return len(refreshed) > 0 })
+	if got := <-refreshed; got != "etl" || f.layout.IsModalVisible() {
+		t.Errorf("refreshed %q, dialog open %v", got, f.layout.IsModalVisible())
+	}
+	want := `{"dag_id":"etl","from_date":"2026-12-01T15:00:00Z","to_date":"2026-12-02T14:59:59Z","reprocess_behavior":"failed","max_active_runs":10}`
+	previews, creations := srv.asked()
+	if !slices.Equal(creations, []string{want}) {
+		t.Errorf("created %q\nwant    %s", creations, want)
+	}
+	if !slices.Equal(previews, []string{want, want}) {
+		t.Errorf("previewed %q", previews)
+	}
+}
+
+// Airflow makes its own list when it creates the runs, so it must still be the one
+// the user confirmed.
+func TestBackfillIsNotCreatedWhenThingsChanged(t *testing.T) {
+	for name, c := range map[string]struct {
+		runs   string
+		active bool
+		cancel bool
+		show   string
+	}{
+		"one more run":     {runs: oneRun + `,{"logical_date":"2026-12-02T03:00:00Z"}`, show: "The list has changed"},
+		"another backfill": {runs: oneRun, active: true, show: "Backfill #4 of this DAG has not ended"},
+		"cancelled":        {runs: oneRun, cancel: true},
+	} {
+		f, srv, a, refreshed := newBackfillFixture(t)
+		view := openPreview(t, f, a, "y creates this run")
+		srv.set(c.runs, c.active)
+		f.press(tcell.KeyRune, 'y')
+		if c.cancel {
+			f.layout.DismissModal()
+		}
+		(<-f.posts)() // the second look-up
+		if !c.cancel {
+			f.press(tcell.KeyRune, 'y') // held, or pressed again too soon
+		}
+		select {
+		case <-refreshed: // the last step of a creation
+			_, creations := srv.asked()
+			t.Errorf("%s: created %q", name, creations)
+		case <-time.After(500 * time.Millisecond): // well over the client's rate limit
+		}
+		if !strings.Contains(view.GetText(true), c.show) {
+			t.Errorf("%s: %q not in\n%s", name, c.show, view.GetText(true))
+		}
+	}
+}
+
+// The form names the zone its dates are in and reads them as days there.
+func TestBackfillFormUsesTheZoneOfTheDAG(t *testing.T) {
+	for dagId, want := range map[string]struct {
+		zone string
+		loc  *time.Location
+	}{"etl": {"KST", time.Local}, "parts": {"UTC", time.UTC}} {
+		f, srv, a, _ := newBackfillFixture(t)
+		params := layout.BackfillParams{FromDate: "2026-12-01", ToDate: "2026-12-01", MaxActiveRuns: "1", Reprocess: models.ReprocessNone}
+		a.edit(dagId, params)
+		if from := f.app.GetFocus().(*tview.InputField); !strings.Contains(from.GetLabel(), "("+want.zone+")") {
+			t.Errorf("%s: label %q, want %s", dagId, from.GetLabel(), want.zone)
+		}
+		if err := a.submit(dagId, params); err != nil {
+			t.Fatal(err)
+		}
+		view := f.app.GetFocus().(*views.BackfillPreviewView)
+		f.until("the preview", func() bool { return strings.Contains(view.GetText(true), "y creates") })
+		day := time.Date(2026, 12, 1, 0, 0, 0, 0, want.loc).UTC().Format(time.RFC3339)
+		if previews, _ := srv.asked(); len(previews) != 1 || !strings.Contains(previews[0], `"from_date":"`+day+`"`) {
+			t.Errorf("%s: asked %q, want from %s", dagId, previews, day)
+		}
+	}
+}
+
+func TestBackfillProgressCountsOnlyBackfillRuns(t *testing.T) {
+	types := make(chan string, 1)
+	f := newUIFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/dagRuns") {
+			types <- r.URL.Query().Get("run_type")
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"backfills":[{"id":1}]}`))
+	})
+	if _, err := loadBackfills(context.Background(), f.client, "etl"); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-types; got != "backfill" { // others would use up the pages that are read
+		t.Errorf("run_type=%q", got)
+	}
+}
+
+func TestBackfillFormDefaults(t *testing.T) {
+	f, _, a, _ := newBackfillFixture(t)
+	picked := func(dagId string) bool { return a.defaults(dagId).FromDate == "2026-12-02" }
+	if !picked("etl") {
+		t.Error("the date picked on the calendar is not used")
+	}
+	if picked("parts") {
+		t.Error("used the date picked for another DAG")
+	}
+	if a.location("parts") != time.UTC || a.location("etl") != time.Local {
+		t.Error("partitions are by UTC date, other runs by local date")
+	}
+	f.app.SetFocus(f.layout.DagList())
+	if picked("etl") {
+		t.Error("used the calendar although the focus is elsewhere")
+	}
+}
+
+func TestBackfillPreviewGoesBackToTheForm(t *testing.T) {
+	f, srv, a, _ := newBackfillFixture(t)
+	view := openPreview(t, f, a, "y creates this run")
+	f.press(tcell.KeyRune, 'e')
+	if f.layout.ModalShows(view) || !f.layout.IsModalVisible() {
+		t.Fatal("e did not open the form")
+	}
+	if from, ok := f.app.GetFocus().(*tview.InputField); !ok || from.GetText() != "2026-12-02" {
+		t.Errorf("the form lost the date: %T", f.app.GetFocus())
+	}
+	if _, creations := srv.asked(); len(creations) != 0 {
+		t.Error("created")
+	}
+}
+
+func TestCalendarPollsOnlyWhileOnScreen(t *testing.T) {
+	var loads atomic.Int32
+	f := newUIFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/dagRuns") {
+			loads.Add(1)
+		}
+		_, _ = w.Write([]byte(`{}`))
+	})
+	a := &backfillActions{
+		client: f.client, store: f.store, post: func(func()) {}, layout: f.layout, poller: f.poller,
+		calendar: app.NewRunCalendar(f.client), pollEvery: 5 * time.Millisecond,
+	}
+	f.store.SelectDAG("etl")
+	f.store.SetActiveTab("backfills")
+	f.layout.Backfills().SetCalendarMode(true)
+	a.SyncCalendar(false)
+	for deadline := time.Now().Add(10 * time.Second); loads.Load() < 6; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d requests: the calendar is not polled", loads.Load())
+		}
+	}
+	f.layout.Backfills().SetCalendarMode(false)
+	a.SyncCalendar(false)
+	time.Sleep(200 * time.Millisecond) // for a request on its way
+	before := loads.Load()
+	time.Sleep(500 * time.Millisecond)
+	if after := loads.Load(); after != before {
+		t.Errorf("%d more requests although the calendar is hidden", after-before)
+	}
+}
+
+func TestBackfillRequestRejectsWrongInput(t *testing.T) {
+	good := layout.BackfillParams{FromDate: "2026-12-01", ToDate: "2026-12-02", MaxActiveRuns: "2", DagRunConf: `{"a":1}`}
+	now := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	if req, err := backfillRequest("etl", good, time.UTC, now); err != nil || req.MaxActiveRuns != 2 || req.Conf["a"] != 1.0 {
+		t.Fatalf("%+v %v", req, err)
+	}
+	// 08:00 on the 25th in Seoul, still the 24th in UTC.
+	today := good
+	today.FromDate, today.ToDate = "2026-12-25", "2026-12-25"
+	if _, err := backfillRequest("etl", today, time.Local, time.Date(2026, 12, 24, 23, 0, 0, 0, time.UTC)); err != nil {
+		t.Errorf("today refused: %v", err)
+	}
+	for name, change := range map[string]func(*layout.BackfillParams){
+		"conf":     func(p *layout.BackfillParams) { p.DagRunConf = "{" },
+		"max runs": func(p *layout.BackfillParams) { p.MaxActiveRuns = "0" },
+		"dates":    func(p *layout.BackfillParams) { p.ToDate = "2026-11-01" },
+	} {
+		p := good
+		change(&p)
+		if _, err := backfillRequest("etl", p, time.UTC, now); err == nil {
+			t.Errorf("wrong %s accepted", name)
+		}
 	}
 }

@@ -13,6 +13,9 @@ type DAGRun struct {
 	RunType     string    `json:"run_type"`
 	Conf        any       `json:"conf"`
 	Note        string    `json:"note"`
+	// PartitionKey is set instead of LogicalDate on runs of a partitioned timetable.
+	PartitionKey string    `json:"partition_key"`
+	QueuedAt     time.Time `json:"queued_at"`
 }
 
 // Duration returns the elapsed time of the run.

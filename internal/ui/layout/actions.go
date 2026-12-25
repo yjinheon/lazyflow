@@ -2,6 +2,7 @@ package layout
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -16,10 +17,12 @@ type TriggerParams struct {
 }
 
 type BackfillParams struct {
-	FromDate      string
+	FromDate      string // a date or an RFC 3339 time
 	ToDate        string
+	Reprocess     string // one of views.ReprocessBehaviors
 	MaxActiveRuns string
 	DagRunConf    string
+	Zone          string // names the zone of the dates
 }
 
 func (m *MainLayout) ShowTriggerModal(dagId string, onSubmit func(TriggerParams)) {
@@ -53,7 +56,10 @@ func (m *MainLayout) ShowTriggerModal(dagId string, onSubmit func(TriggerParams)
 	})
 	form.SetFocus(0)
 	form.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		formItem, _ := form.GetFocusedItemIndex()
+		formItem, button := form.GetFocusedItemIndex()
+		if button >= 0 && event.Key() != tcell.KeyEsc {
+			return event // Enter presses the button, which may be Cancel
+		}
 		switch event.Key() {
 		case tcell.KeyEsc:
 			m.dismissModal()
@@ -73,7 +79,9 @@ func (m *MainLayout) ShowTriggerModal(dagId string, onSubmit func(TriggerParams)
 	m.showModal(form, 60, 14)
 }
 
-func (m *MainLayout) ShowBackfillModal(dagId string, onSubmit func(BackfillParams)) {
+// ShowBackfillModal asks for the dates of a backfill. onSubmit takes over from the
+// form, or returns what is wrong, which the form then shows.
+func (m *MainLayout) ShowBackfillModal(dagId string, params BackfillParams, onSubmit func(BackfillParams) error) {
 	if dagId == "" {
 		return
 	}
@@ -83,57 +91,62 @@ func (m *MainLayout) ShowBackfillModal(dagId string, onSubmit func(BackfillParam
 		SetTitle(fmt.Sprintf(" Backfill DAG: %s ", dagId)).
 		SetBorderColor(theme.ActiveTheme().BorderFocused)
 
-	yesterday := time.Now().AddDate(0, 0, -1).UTC().Format(time.RFC3339)
-	now := time.Now().UTC().Format(time.RFC3339)
-
-	form.AddInputField("From Date", yesterday, 40, nil, nil)
-	form.AddInputField("To Date", now, 40, nil, nil)
-	form.AddInputField("Max Active Runs", "10", 10, nil, nil)
-	form.AddTextArea("Conf (JSON)", "{}", 40, 4, 0, nil)
+	labels := make([]string, len(views.ReprocessBehaviors))
+	for i, behavior := range views.ReprocessBehaviors {
+		labels[i] = views.ReprocessLabel(behavior)
+	}
+	from := tview.NewInputField().SetLabel(fmt.Sprintf("From Date (%s)", params.Zone)).SetText(params.FromDate).SetFieldWidth(40)
+	to := tview.NewInputField().SetLabel("To Date, included").SetText(params.ToDate).SetFieldWidth(40)
+	reprocess := tview.NewDropDown().SetLabel("Runs for").SetOptions(labels, nil).
+		SetCurrentOption(max(slices.Index(views.ReprocessBehaviors, params.Reprocess), 0))
+	maxRuns := tview.NewInputField().SetLabel("Max Active Runs").SetText(params.MaxActiveRuns).SetFieldWidth(10)
+	conf := tview.NewTextArea().SetLabel("Conf (JSON)").SetSize(4, 40).SetText(params.DagRunConf, false)
+	problem := tview.NewTextView().SetTextColor(theme.ActiveTheme().StatusFailed).SetSize(2, 0)
+	form.AddFormItem(from).AddFormItem(to).AddFormItem(reprocess).AddFormItem(maxRuns).AddFormItem(conf)
 
 	submit := func() {
-		fromDate := form.GetFormItemByLabel("From Date").(*tview.InputField).GetText()
-		toDate := form.GetFormItemByLabel("To Date").(*tview.InputField).GetText()
-		maxRuns := form.GetFormItemByLabel("Max Active Runs").(*tview.InputField).GetText()
-		conf := form.GetFormItemByLabel("Conf (JSON)").(*tview.TextArea).GetText()
-		m.dismissModal()
-		onSubmit(BackfillParams{
-			FromDate:      fromDate,
-			ToDate:        toDate,
-			MaxActiveRuns: maxRuns,
-			DagRunConf:    conf,
+		choice, _ := reprocess.GetCurrentOption()
+		m.dismissModal() // onSubmit may open the next dialog
+		err := onSubmit(BackfillParams{
+			FromDate:      from.GetText(),
+			ToDate:        to.GetText(),
+			Reprocess:     views.ReprocessBehaviors[max(choice, 0)],
+			MaxActiveRuns: maxRuns.GetText(),
+			DagRunConf:    conf.GetText(),
+			Zone:          params.Zone,
 		})
+		if err != nil {
+			problem.SetText(err.Error())
+			m.showBackfillForm(form, problem)
+		}
 	}
-
-	form.AddButton("Backfill", submit)
-	form.AddButton("Cancel", func() {
-		m.dismissModal()
-	})
-
-	form.SetCancelFunc(func() {
-		m.dismissModal()
-	})
+	form.AddButton("Preview", submit)
+	form.AddButton("Cancel", m.dismissModal)
+	form.SetCancelFunc(m.dismissModal)
 	form.SetFocus(0)
 	form.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		formItem, _ := form.GetFocusedItemIndex()
-		switch event.Key() {
-		case tcell.KeyEsc:
-			m.dismissModal()
-			return nil
-		case tcell.KeyCtrlJ, tcell.KeyCtrlM:
+		if event.Key() != tcell.KeyEnter {
+			return event
+		}
+		// Enter submits from the one-line fields. It opens the choices, breaks the
+		// line in the text area and presses the focused button.
+		if from.HasFocus() || to.HasFocus() || maxRuns.HasFocus() {
 			submit()
 			return nil
-		case tcell.KeyEnter:
-			if formItem != 3 {
-				submit()
-				return nil
-			}
 		}
 		return event
 	})
-
-	m.showModal(form, 60, 18)
+	m.showBackfillForm(form, problem)
 }
+
+func (m *MainLayout) showBackfillForm(form, problem tview.Primitive) {
+	m.showModal(tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(form, 0, 1, true).
+		AddItem(problem, 2, 0, false), 66, 23)
+}
+
+// ShowBackfillPreview opens the last step before a backfill is created.
+func (m *MainLayout) ShowBackfillPreview(view *views.BackfillPreviewView) { m.showModal(view, 84, 26) }
 
 func (m *MainLayout) ShowConfirmModal(title, message string, onConfirm func()) {
 	modal := tview.NewModal().
@@ -183,19 +196,19 @@ func (backdrop) MouseHandler() func(tview.MouseAction, *tcell.EventMouse, func(t
 
 // openModal lays a dialog over the main layout and focuses the given part of it.
 func (m *MainLayout) openModal(dialog, focus tview.Primitive) {
-	overlay := tview.NewPages().
+	m.overlay = tview.NewPages().
 		AddPage("main", backdrop{m.root}, true, true).
 		AddPage("modal", dialog, true, true)
 	if !m.modalOpen { // else keep the panel behind the first one
 		m.modalReturn = m.app.GetFocus()
 	}
-	m.modalOpen = true
-	m.app.SetRoot(overlay, true)
+	m.modalOpen, m.modalContent = true, focus
+	m.app.SetRoot(m.overlay, true)
 	m.app.SetFocus(focus)
 }
 
 func (m *MainLayout) dismissModal() {
-	m.modalOpen = false
+	m.modalOpen, m.modalContent = false, nil
 	m.app.SetRoot(m.root, true)
 	if m.modalReturn == nil {
 		m.modalReturn = m.dagList
@@ -219,6 +232,9 @@ func (m *MainLayout) ShowText(title, text string) (update func(string)) {
 }
 
 func (m *MainLayout) IsModalVisible() bool { return m.modalOpen }
+
+// ModalShows reports whether p is the content of the open dialog.
+func (m *MainLayout) ModalShows(p tview.Primitive) bool { return m.modalOpen && m.modalContent == p }
 
 func (m *MainLayout) DismissModal() { m.dismissModal() }
 

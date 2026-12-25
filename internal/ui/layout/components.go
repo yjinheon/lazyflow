@@ -397,7 +397,9 @@ func buildHints(tab string, hasDAG bool) (string, int) {
 	}
 	switch tab {
 	case "backfills":
-		keys = append(keys, [2]string{"c", "cancel"}, [2]string{"u", "unpause"})
+		keys = append(keys, [2]string{"c", "cancel"}, [2]string{"u", "unpause"}, [2]string{"g", "calendar"})
+	case "calendar":
+		keys = append(keys, [2]string{"v", "range"}, [2]string{"[", "older"}, [2]string{"]", "newer"}, [2]string{"g", "list"})
 	case "monitor":
 		keys = append(keys, [2]string{"g", "next view"}, [2]string{"[", "prev"}, [2]string{"]", "next"}, [2]string{"r", "refresh"})
 	case "runs":
