@@ -128,6 +128,11 @@ func (v *RunGridView) SetOnSelected(fn func(runId, taskId string)) { v.onSelecte
 // InstancesOf returns the task instances the grid holds for a run.
 func (v *RunGridView) InstancesOf(runId string) []models.TaskInstance { return v.data.Instances[runId] }
 
+// Selected returns the run and task under the cursor.
+func (v *RunGridView) Selected() (run models.DAGRun, taskId string, ok bool) {
+	return v.at(v.table.GetSelection())
+}
+
 // at maps a table cell to its run and task.
 func (v *RunGridView) at(row, column int) (run models.DAGRun, task string, ok bool) {
 	i := column - gridFirstRun
@@ -246,7 +251,7 @@ func (v *RunGridView) renderDetail(row, column int) {
 	if ti, ok := models.PickInstance(members, task); ok {
 		taskLine = fmt.Sprintf("%s  %s  [gray]try[-] %d", colored(ti.State), formatDuration(effectiveDuration(ti, now)), ti.TryNumber)
 		if len(members) > 1 {
-			taskLine = fmt.Sprintf("%s  %s", colored(aggregateState(members)), stateCounts(members))
+			taskLine = fmt.Sprintf("%s  %s", colored(AggregateState(members)), stateCounts(members))
 		}
 	}
 	legend := "[gray]Newest run on the right. Top row: run duration.  Enter opens the task's log  g list[-]"

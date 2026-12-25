@@ -34,6 +34,14 @@ func (v *LogsView) SetMessage(msg string) {
 	v.ScrollToBeginning()
 }
 
+// SetLogTitle names the log on screen; empty restores the plain title.
+func (v *LogsView) SetLogTitle(text string) {
+	if text != "" {
+		text = "- " + tview.Escape(text) + " "
+	}
+	v.SetTitle(" Task Logs " + text)
+}
+
 func (v *LogsView) SetError(msg string) {
 	v.SetText("[red]" + tview.Escape(msg))
 	v.ScrollToEnd()

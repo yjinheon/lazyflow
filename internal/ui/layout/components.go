@@ -389,17 +389,23 @@ func (s *StatusBar) SetContext(tab string, hasDAG bool) {
 func buildHints(tab string, hasDAG bool) (string, int) {
 	var keys [][2]string // key, label
 	if hasDAG {
-		keys = append(keys, [2]string{"t", "trigger"}, [2]string{"p", "pause"}, [2]string{"b", "backfill"})
+		keys = append(keys, [2]string{"t", "trigger"})
+		// Tasks and logs have actions of their own and long run ids to show.
+		if tab != "tasks" && tab != "logs" {
+			keys = append(keys, [2]string{"p", "pause"}, [2]string{"b", "backfill"})
+		}
 	}
 	switch tab {
 	case "backfills":
 		keys = append(keys, [2]string{"c", "cancel"}, [2]string{"u", "unpause"})
 	case "monitor":
-		keys = append(keys, [2]string{"g", "fleet/DAG"}, [2]string{"[", "prev"}, [2]string{"]", "next"}, [2]string{"r", "refresh"})
+		keys = append(keys, [2]string{"g", "next view"}, [2]string{"[", "prev"}, [2]string{"]", "next"}, [2]string{"r", "refresh"})
 	case "runs":
-		keys = append(keys, [2]string{"T", "gantt"})
+		keys = append(keys, [2]string{"x", "rerun"}, [2]string{"T", "gantt"})
+	case "logs":
+		keys = append(keys, [2]string{"x", "rerun"}, [2]string{"[", "older try"}, [2]string{"]", "newer"})
 	case "tasks":
-		keys = append(keys, [2]string{"g", "grid"})
+		keys = append(keys, [2]string{"x", "rerun"}, [2]string{"w", "why"}, [2]string{"g", "grid"})
 	case "lineage":
 		keys = append(keys, [2]string{"g", "graph"})
 	}

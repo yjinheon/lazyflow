@@ -43,11 +43,13 @@ type MainLayout struct {
 	variablesView   *views.VariablesView
 	monitorView     *views.MonitorView
 	fleetView       *views.FleetView
-	monitorPages    *tview.Pages // fleet or monitorView
+	failuresView    *views.FailuresView
+	monitorPages    *tview.Pages // one per MonitorPage
 	lineageView     *views.LineageView
 	backfillsView   *views.BackfillsView
 	helpView        *views.HelpView
 	modalOpen       bool
+	modalReturn     tview.Primitive // focus to restore when the modal closes
 	searchOpen      bool
 
 	ganttView   *views.RunGanttView
@@ -77,6 +79,7 @@ func NewMainLayout(app *tview.Application) *MainLayout {
 		variablesView:   views.NewVariablesView(),
 		monitorView:     views.NewMonitorView(),
 		fleetView:       views.NewFleetView(),
+		failuresView:    views.NewFailuresView(),
 		monitorPages:    tview.NewPages(),
 		lineageView:     views.NewLineageView(),
 		backfillsView:   views.NewBackfillsView(),
@@ -112,8 +115,9 @@ func (m *MainLayout) registerTabs() {
 	m.tabContent.AddPage("logs", m.logsView.Root(), true, false)
 	m.tabContent.AddPage("code", m.codeView.Root(), true, false)
 	m.tabContent.AddPage("lineage", m.lineageView.Root(), true, false)
-	m.monitorPages.AddPage(monitorPageFleet, m.fleetView, true, true)
-	m.monitorPages.AddPage(monitorPageDAG, m.monitorView.Root(), true, false)
+	m.monitorPages.AddPage(string(MonitorFleet), m.fleetView, true, true)
+	m.monitorPages.AddPage(string(MonitorFailures), m.failuresView, true, false)
+	m.monitorPages.AddPage(string(MonitorDAG), m.monitorView.Root(), true, false)
 	m.tabContent.AddPage("monitor", m.monitorPages, true, false)
 	m.tabContent.AddPage("backfills", m.backfillsView.Root(), true, false)
 	m.tabContent.AddPage("connections", m.connectionsView.Root(), true, false)
@@ -127,25 +131,30 @@ func (m *MainLayout) SwitchTab(name string) {
 	m.tabBar.SetActive(name)
 }
 
+// MonitorPage is one of the screens that share the monitor tab.
+type MonitorPage string
+
 const (
-	monitorPageFleet = "fleet"
-	monitorPageDAG   = "dag"
+	MonitorFleet    MonitorPage = "fleet"    // all DAGs
+	MonitorFailures MonitorPage = "failures" // failed tasks of all DAGs
+	MonitorDAG      MonitorPage = "dag"      // the selected DAG
 )
 
-// ShowFleet switches the monitor tab between the list of all DAGs and the
-// selected DAG's dashboard.
-func (m *MainLayout) ShowFleet(on bool) {
-	if on {
-		m.monitorPages.SwitchToPage(monitorPageFleet)
-		return
-	}
-	m.monitorPages.SwitchToPage(monitorPageDAG)
+// ShowMonitor picks the screen of the monitor tab.
+func (m *MainLayout) ShowMonitor(page MonitorPage) { m.monitorPages.SwitchToPage(string(page)) }
+
+// MonitorPage returns the screen the monitor tab shows.
+func (m *MainLayout) MonitorPage() MonitorPage {
+	name, _ := m.monitorPages.GetFrontPage()
+	return MonitorPage(name)
 }
 
-// IsFleetVisible reports which of the two the monitor tab shows.
-func (m *MainLayout) IsFleetVisible() bool {
-	name, _ := m.monitorPages.GetFrontPage()
-	return name == monitorPageFleet
+// CycleMonitor moves the monitor tab to its next screen.
+func (m *MainLayout) CycleMonitor() {
+	next := map[MonitorPage]MonitorPage{
+		MonitorFleet: MonitorFailures, MonitorFailures: MonitorDAG, MonitorDAG: MonitorFleet,
+	}
+	m.ShowMonitor(next[m.MonitorPage()])
 }
 
 // ShowHelp displays a help modal with keybinding reference.
@@ -174,7 +183,7 @@ func (m *MainLayout) ShowSearch() {
 	})
 
 	overlay := tview.NewPages().
-		AddPage("main", m.root, true, true).
+		AddPage("main", backdrop{m.root}, true, true).
 		AddPage("search", centerPrimitive(input, 40, 3), true, true)
 	m.searchOpen = true
 	m.app.SetRoot(overlay, true)
@@ -228,6 +237,9 @@ func centerPrimitive(p tview.Primitive, width, height int) tview.Primitive {
 		AddItem(nil, 0, 1, false)
 }
 
+// TabHasFocus reports whether the focus is anywhere inside the bottom tab area.
+func (m *MainLayout) TabHasFocus() bool { return m.tabContent.HasFocus() }
+
 // ActiveTabPrimitive returns the currently visible bottom panel widget.
 func (m *MainLayout) ActiveTabPrimitive() tview.Primitive {
 	name, _ := m.tabContent.GetFrontPage()
@@ -272,6 +284,7 @@ func (m *MainLayout) Connections() *views.ConnectionsView { return m.connections
 func (m *MainLayout) Variables() *views.VariablesView     { return m.variablesView }
 func (m *MainLayout) Monitor() *views.MonitorView         { return m.monitorView }
 func (m *MainLayout) Fleet() *views.FleetView             { return m.fleetView }
+func (m *MainLayout) Failures() *views.FailuresView       { return m.failuresView }
 func (m *MainLayout) Lineage() *views.LineageView         { return m.lineageView }
 func (m *MainLayout) Backfills() *views.BackfillsView     { return m.backfillsView }
 func (m *MainLayout) Help() *views.HelpView               { return m.helpView }

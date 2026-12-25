@@ -43,7 +43,7 @@ func (v *HelpView) render() {
 	row = v.addBinding(row, "8 / 9 / 0", "Global tabs: connections, variables, config")
 	row = v.addBinding(row, "< / >  ·  Shift+← / →", "Previous / next tab")
 	row = v.addBinding(row, "B", "Backfills")
-	row = v.addBinding(row, "g", "Tasks: grid of the last 20 runs  ·  Monitor: all DAGs or the selected one  ·  Lineage: graph")
+	row = v.addBinding(row, "g", "Tasks: grid of the last 20 runs  ·  Monitor: all DAGs, failures, selected DAG  ·  Lineage: graph")
 	row = v.addBinding(row, "T", "DAG run gantt, full screen: [ / ] window, Enter opens the DAG's runs, Esc closes")
 	row = v.addBinding(row, "?", "Open this keymap page")
 
@@ -51,6 +51,11 @@ func (v *HelpView) render() {
 	row = v.addBinding(row, "t", "Trigger selected DAG run")
 	row = v.addBinding(row, "p", "Pause / unpause selected DAG")
 	row = v.addBinding(row, "b", "Backfill selected DAG")
+
+	row = v.addSection(row+1, "Task Actions")
+	row = v.addBinding(row, "x", "Rerun the run or task under the cursor; lists what will run and asks first")
+	row = v.addBinding(row, "w", "Why the task under the cursor is not running (Tasks)")
+	row = v.addBinding(row, "[ / ]", "Log of an older / newer try (Tasks, Logs)")
 
 	row = v.addSection(row+1, "Modal Actions")
 	row = v.addBinding(row, "Esc", "Close without running")

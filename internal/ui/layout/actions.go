@@ -7,6 +7,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 	"github.com/yjinheon/lazyflow/internal/ui/theme"
+	"github.com/yjinheon/lazyflow/internal/ui/views"
 )
 
 type TriggerParams struct {
@@ -153,12 +154,7 @@ func (m *MainLayout) ShowConfirmModal(title, message string, onConfirm func()) {
 		return event
 	})
 
-	overlay := tview.NewPages().
-		AddPage("main", m.root, true, true).
-		AddPage("modal", modal, true, true)
-	m.modalOpen = true
-	m.app.SetRoot(overlay, true)
-	m.app.SetFocus(modal)
+	m.openModal(modal, modal)
 }
 
 func (m *MainLayout) ShowNotification(message string) {
@@ -169,28 +165,57 @@ func (m *MainLayout) ShowNotification(message string) {
 			m.dismissModal()
 		})
 
-	overlay := tview.NewPages().
-		AddPage("main", m.root, true, true).
-		AddPage("modal", modal, true, true)
-	m.modalOpen = true
-	m.app.SetRoot(overlay, true)
-	m.app.SetFocus(modal)
+	m.openModal(modal, modal)
 }
 
 func (m *MainLayout) showModal(content tview.Primitive, width, height int) {
-	centered := centerPrimitive(content, width, height)
+	m.openModal(centerPrimitive(content, width, height), content)
+}
+
+// backdrop shows the main layout behind a dialog, out of reach of the mouse.
+type backdrop struct{ tview.Primitive }
+
+func (backdrop) MouseHandler() func(tview.MouseAction, *tcell.EventMouse, func(tview.Primitive)) (bool, tview.Primitive) {
+	return func(tview.MouseAction, *tcell.EventMouse, func(tview.Primitive)) (bool, tview.Primitive) {
+		return false, nil
+	}
+}
+
+// openModal lays a dialog over the main layout and focuses the given part of it.
+func (m *MainLayout) openModal(dialog, focus tview.Primitive) {
 	overlay := tview.NewPages().
-		AddPage("main", m.root, true, true).
-		AddPage("modal", centered, true, true)
+		AddPage("main", backdrop{m.root}, true, true).
+		AddPage("modal", dialog, true, true)
+	if !m.modalOpen { // else keep the panel behind the first one
+		m.modalReturn = m.app.GetFocus()
+	}
 	m.modalOpen = true
 	m.app.SetRoot(overlay, true)
-	m.app.SetFocus(content)
+	m.app.SetFocus(focus)
 }
 
 func (m *MainLayout) dismissModal() {
 	m.modalOpen = false
 	m.app.SetRoot(m.root, true)
-	m.app.SetFocus(m.dagList)
+	if m.modalReturn == nil {
+		m.modalReturn = m.dagList
+	}
+	m.app.SetFocus(m.modalReturn)
+	m.modalReturn = nil
+}
+
+// ShowRerun opens the rerun dialog.
+func (m *MainLayout) ShowRerun(view *views.RerunView) { m.showModal(view, 84, 24) }
+
+// ShowText opens a dialog with plain text and returns a function to replace the
+// text later. Enter and Esc close it.
+func (m *MainLayout) ShowText(title, text string) (update func(string)) {
+	view := tview.NewTextView().SetText(text)
+	view.SetBorder(true).SetTitle(title).SetBorderColor(theme.ActiveTheme().BorderFocused)
+	view.SetBorderPadding(1, 1, 2, 2)
+	view.SetDoneFunc(func(tcell.Key) { m.dismissModal() })
+	m.showModal(view, 90, 14)
+	return func(text string) { view.SetText(text) }
 }
 
 func (m *MainLayout) IsModalVisible() bool { return m.modalOpen }

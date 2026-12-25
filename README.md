@@ -23,6 +23,13 @@ Lazyflow is a terminal UI designed to simplify and accelerate interactions with 
   failing shows as a line; `Enter` on a cell opens that task's log.
 - **Fleet** — the Monitor tab lists every unpaused DAG by success rate, worst first,
   and flags runs that take at least twice their usual time.
+- **Failures** — press `g` on Monitor for the failed tasks of all DAGs, newest
+  first, each with its error. `Enter` opens the log.
+- **Rerun** — `x` reruns a run or a task. It first lists exactly which tasks will
+  run again, and nothing happens until you press `Enter`.
+- **Why is it waiting** — `w` on a task shows what keeps it from running: upstream
+  tasks, a full pool, a paused DAG and so on.
+- **Logs of every try**, with the Python traceback. `[` and `]` switch tries.
 - **Lineage graph** toggle for the Lineage tab.
 - **DAG actions** — trigger, pause/unpause, and backfill straight from the UI.
 - **Backfill management** — pause, unpause, and cancel running backfills.
@@ -127,7 +134,7 @@ Number keys work anywhere, including inside a run drill-down.
 | 9 | Variables |
 | 0 | Config |
 | B | Backfills (alias) |
-| g | With focus in the tab: Tasks: grid of the last 20 runs. Monitor: all DAGs (fleet) or the selected one. Lineage: graph |
+| g | With focus in the tab: Tasks: grid of the last 20 runs. Monitor: all DAGs (fleet), failures, the selected DAG. Lineage: graph |
 | T | DAG run gantt, full screen (`[` / `]` window, Enter opens the DAG's runs, Esc closes) |
 | Shift+← / Shift+→ | Previous / next tab |
 | < / > | Previous / next tab (for terminals that swallow Shift+arrows) |
@@ -151,6 +158,16 @@ Bare arrow keys belong to the focused widget, so only Shift+arrow cycles tabs.
 | t | Trigger selected DAG run |
 | p | Pause / unpause selected DAG |
 | b | Backfill selected DAG |
+
+### Task Actions
+
+These act on the row or cell under the cursor, with focus in the tab.
+
+| Key | Action |
+| --- | --- |
+| x | Rerun the run (Runs) or task (Tasks, Logs, Monitor failures) after a preview. In the preview, `f` limits it to failed tasks and `d` includes everything downstream |
+| w | Show why the task is not running (Tasks) |
+| [ / ] | Log of an older / newer try (Tasks, Logs) |
 
 ### Backfill Actions (Backfills tab)
 

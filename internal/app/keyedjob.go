@@ -44,3 +44,13 @@ func (j *KeyedJob) Go(key string, fn func(ctx context.Context)) {
 		fn(ctx)
 	}()
 }
+
+// Stop cancels the running job, if any.
+func (j *KeyedJob) Stop() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.current != nil {
+		j.current.cancel()
+		j.current = nil
+	}
+}

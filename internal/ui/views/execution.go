@@ -136,6 +136,16 @@ func (v *ExecutionView) SetOnTaskSelected(fn func(taskId string)) { v.onTaskSel 
 func (v *ExecutionView) Root() tview.Primitive                    { return v.Flex }
 func (v *ExecutionView) TaskList() *tview.Table                   { return v.taskList }
 
+// Selected returns the task instances behind the row under the cursor: several
+// for a mapped task or a TaskGroup.
+func (v *ExecutionView) Selected() []models.TaskInstance {
+	row, _ := v.taskList.GetSelection()
+	if row < 1 || row > len(v.rows) {
+		return nil
+	}
+	return v.rows[row-1].members
+}
+
 // FocusTask puts the cursor on taskId, opening its TaskGroup if it is folded.
 func (v *ExecutionView) FocusTask(taskId string) {
 	at := func() int {
@@ -330,6 +340,14 @@ func (v *ExecutionView) SetHighlightedLogs(markup string) {
 
 func (v *ExecutionView) SetLogMessage(msg string) {
 	v.logs.SetText("[gray]" + tview.Escape(msg))
+}
+
+// SetLogTitle names the log on screen; empty restores the plain title.
+func (v *ExecutionView) SetLogTitle(text string) {
+	if text != "" {
+		text = "- " + tview.Escape(text) + " "
+	}
+	v.logs.SetTitle(" Logs " + text)
 }
 
 func (v *ExecutionView) SetLogError(msg string) {

@@ -91,7 +91,7 @@ func buildTaskRows(in taskRowInput) []taskRow {
 		}
 		row := taskRow{
 			label: label, taskId: id, members: members,
-			state:    aggregateState(members),
+			state:    AggregateState(members),
 			average:  in.averages[id],
 			critical: markCritical && in.critical[id],
 		}
@@ -122,7 +122,7 @@ func buildTaskRows(in taskRowInput) []taskRow {
 		for _, m := range members {
 			row.members = append(row.members, byTask[m]...)
 		}
-		row.state = aggregateState(row.members)
+		row.state = AggregateState(row.members)
 		row.duration = wallTime(row.members, in.now)
 		for _, ti := range row.members {
 			row.wait = max(row.wait, queueWait(ti, in.now))
@@ -146,7 +146,8 @@ var stateUrgency = []string{
 	"up_for_reschedule", "deferred", "queued", "scheduled", "", "success", "removed", "skipped",
 }
 
-func aggregateState(tis []models.TaskInstance) string {
+// AggregateState returns the most urgent state among tis.
+func AggregateState(tis []models.TaskInstance) string {
 	for _, s := range stateUrgency {
 		if slices.ContainsFunc(tis, func(ti models.TaskInstance) bool { return ti.State == s }) {
 			return s
@@ -164,7 +165,7 @@ func StateByTask(tis []models.TaskInstance) map[string]string {
 	}
 	out := make(map[string]string, len(byTask))
 	for id, instances := range byTask {
-		out[id] = aggregateState(instances)
+		out[id] = AggregateState(instances)
 	}
 	return out
 }
