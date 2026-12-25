@@ -437,3 +437,17 @@ func TestGanttOpensOnlyByItsKey(t *testing.T) {
 		t.Errorf("Esc: visible=%v focus=%T", l.IsGanttVisible(), kb.app.GetFocus())
 	}
 }
+
+// The DAG list has an address to copy too, so Y works wherever the focus is.
+func TestYCopiesTheAddress(t *testing.T) {
+	kb, l, _ := newKB(t)
+	calls := 0
+	kb.SetOnCopyURL(func() { calls++ })
+	kb.switchToTab("runs")
+	kb.handle(key(tcell.KeyRune, 'Y', tcell.ModShift))
+	kb.app.SetFocus(l.DagList())
+	kb.handle(key(tcell.KeyRune, 'Y', tcell.ModShift))
+	if calls != 2 {
+		t.Errorf("%d calls, want 2", calls)
+	}
+}

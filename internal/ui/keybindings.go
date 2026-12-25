@@ -57,6 +57,7 @@ type KeyBindings struct {
 	onRerun           func()
 	onWhy             func()
 	onAssets          func()
+	onCopyURL         func()
 	onImportErrors    func()
 	onLogTry          func(delta int)
 	onCalendar        func()
@@ -82,6 +83,7 @@ func (kb *KeyBindings) SetOnMonitorPage(fn func())        { kb.onMonitorPage = f
 func (kb *KeyBindings) SetOnRerun(fn func())              { kb.onRerun = fn }
 func (kb *KeyBindings) SetOnWhy(fn func())                { kb.onWhy = fn }
 func (kb *KeyBindings) SetOnAssets(fn func())             { kb.onAssets = fn }
+func (kb *KeyBindings) SetOnCopyURL(fn func())            { kb.onCopyURL = fn }
 func (kb *KeyBindings) SetOnImportErrors(fn func())       { kb.onImportErrors = fn }
 func (kb *KeyBindings) SetOnLogTry(fn func(int))          { kb.onLogTry = fn }
 func (kb *KeyBindings) SetOnCalendar(fn func())           { kb.onCalendar = fn }
@@ -367,6 +369,12 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 	case 'E':
 		if kb.onImportErrors != nil {
 			kb.onImportErrors()
+		}
+		return nil
+
+	case 'Y':
+		if kb.onCopyURL != nil {
+			kb.onCopyURL()
 		}
 		return nil
 

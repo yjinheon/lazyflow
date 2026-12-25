@@ -28,6 +28,9 @@ type taskActions struct {
 	watch *runWatch
 	// open shows a run of any DAG.
 	open func(dagId, runId string)
+	// webBase is the address of Airflow's own UI, and copy fills the clipboard.
+	webBase string
+	copy    func(text string) (sent int, truncated bool, err error)
 	// refresh reloads what shows a run after its tasks were reset. It blocks, so
 	// it is called off the UI goroutine.
 	refresh func(dagId, runId string)
@@ -100,10 +103,9 @@ func (a *taskActions) dag(dagId string) models.DAG {
 	return models.DAG{DagId: dagId}
 }
 
-// Assets shows which runs triggered the one under the cursor through an asset, and
-// which it triggered itself.
-func (a *taskActions) Assets() {
-	target, _, ok := a.underCursor()
+// runUnderCursor is underCursor for actions on runs, which need no task.
+func (a *taskActions) runUnderCursor() (target views.RerunTarget, ok bool) {
+	target, _, ok = a.underCursor()
 	if tab := a.store.ActiveTab(); !ok && (tab == "tasks" || tab == "logs") && !a.layout.Tasks().IsGridMode() {
 		// The run is what counts, whether or not the cursor is on a task.
 		target = views.RerunTarget{DagId: a.store.SelectedDAG(), RunId: a.store.SelectedRun()}
@@ -113,6 +115,13 @@ func (a *taskActions) Assets() {
 		run, found := a.layout.Backfills().Calendar().RunUnderCursor()
 		target, ok = views.RerunTarget{DagId: run.DagId, RunId: run.RunId}, found
 	}
+	return target, ok
+}
+
+// Assets shows which runs triggered the one under the cursor through an asset, and
+// which it triggered itself.
+func (a *taskActions) Assets() {
+	target, ok := a.runUnderCursor()
 	if !ok {
 		a.layout.StatusBar().SetStatus("[yellow]Put the cursor on a run to see what triggered it.[-]")
 		return

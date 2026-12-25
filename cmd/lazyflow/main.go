@@ -20,6 +20,7 @@ import (
 	"github.com/yjinheon/lazyflow/internal/api"
 	"github.com/yjinheon/lazyflow/internal/app"
 	"github.com/yjinheon/lazyflow/internal/cache"
+	"github.com/yjinheon/lazyflow/internal/clipboard"
 	"github.com/yjinheon/lazyflow/internal/debugutil"
 	"github.com/yjinheon/lazyflow/internal/metrics"
 	"github.com/yjinheon/lazyflow/internal/state"
@@ -819,6 +820,7 @@ func main() {
 	})
 	actions := &taskActions{
 		client: client, store: store, post: dispatcher.Post, layout: mainLayout, logs: logs, watch: watch,
+		webBase: cfg.Airflow.BaseURL, copy: clipboard.Copy,
 		open: func(dagId, runId string) {
 			if openDAG(dagId) {
 				openRun(runId, nil)
@@ -1032,6 +1034,7 @@ func main() {
 	kb.SetOnRerun(actions.Rerun)
 	kb.SetOnWhy(actions.Why)
 	kb.SetOnAssets(actions.Assets)
+	kb.SetOnCopyURL(actions.CopyURL)
 	kb.SetOnImportErrors(func() {
 		mainLayout.ShowLongText(" Import errors ", views.DescribeImportErrors(importErrors))
 	})
