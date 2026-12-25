@@ -39,3 +39,33 @@ func TestBackdropTakesNoClicks(t *testing.T) {
 		t.Errorf("a click on the dialog focused %T", focus)
 	}
 }
+
+type fakeSized struct {
+	*tview.TextView
+	width, height int
+}
+
+func (s *fakeSized) Size() (int, int) { return s.width, s.height }
+
+func TestFittedDialogFollowsItsContent(t *testing.T) {
+	scr := tcell.NewSimulationScreen("UTF-8")
+	if err := scr.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer scr.Fini()
+	content := &fakeSized{TextView: tview.NewTextView()}
+	dialog := &fitted{sized: content}
+	dialog.SetRect(0, 0, 140, 50)
+	for size, want := range map[[2]int][4]int{
+		{72, 8}:    {34, 21, 72, 8},
+		{100, 20}:  {20, 15, 100, 20},
+		{300, 400}: {10, 5, 120, 40}, // more than fits
+	} {
+		content.width, content.height = size[0], size[1]
+		dialog.Draw(scr)
+		x, y, w, h := content.GetRect()
+		if got := [4]int{x, y, w, h}; got != want {
+			t.Errorf("%v is drawn at %v, want %v", size, got, want)
+		}
+	}
+}

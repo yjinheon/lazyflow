@@ -86,6 +86,15 @@ func (v *AssetTraceView) Update(t AssetTrace) {
 	v.ScrollToBeginning()
 }
 
+// Size is what the dialog needs to show everything. The title may be cut short, as
+// it only repeats the run the user was on.
+func (v *AssetTraceView) Size() (width, height int) {
+	for row := range v.GetRowCount() {
+		width = max(width, tview.TaggedStringWidth(v.GetCell(row, 0).Text))
+	}
+	return max(width+4, 72), v.GetRowCount() + 2 // the border, and a gap on the right
+}
+
 // assetLink ties an asset event to a run, or to none.
 type assetLink struct {
 	event models.AssetEvent
@@ -149,7 +158,7 @@ func (v *AssetTraceView) links(links []assetLink, widths []int) {
 			}
 			b.WriteString("  " + text + pad)
 		}
-		b.WriteString("  " + tview.Escape(l.run.RunId))
+		b.WriteString("  " + tview.Escape(truncate(l.run.RunId, 40))) // up to the time
 		v.SetCell(row, 0, tview.NewTableCell(b.String()).SetTextColor(color).SetSelectable(marked))
 	}
 }
