@@ -48,6 +48,13 @@ func (v *RunsView) settleCursor() {
 	v.styleCursor()
 }
 
+// showCursor settles the cursor and scrolls to it. The user changed the list, so the
+// first run it lands on is no surprise.
+func (v *RunsView) showCursor() {
+	v.settleCursor()
+	v.Select(v.GetSelection())
+}
+
 func (v *RunsView) styleCursor() {
 	th := theme.ActiveTheme()
 	style := tcell.StyleDefault.Background(th.TableSelected).Foreground(th.PrimaryText).Attributes(tcell.AttrBold)
@@ -132,7 +139,7 @@ func (v *RunsView) SetStateFilter(state string, since time.Time) {
 	v.stateFilter = state
 	v.since = since
 	v.applyFilter()
-	v.settleCursor() // the user changed the list, so its first cursor is no surprise
+	v.showCursor()
 	v.render()
 }
 
@@ -141,7 +148,7 @@ func (v *RunsView) ClearFilter() {
 	v.stateFilter = ""
 	v.since = time.Time{}
 	v.applyFilter()
-	v.settleCursor()
+	v.showCursor()
 	v.render()
 }
 

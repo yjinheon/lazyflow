@@ -68,6 +68,10 @@ func TestCopyURL(t *testing.T) {
 	f.layout.DagList().Update([]models.DAG{{DagId: "aaa"}, {DagId: "etl"}})
 	f.layout.DagList().Select(1, 0)
 	expect("another DAG in the list", "http://a/dags/aaa")
+	f.layout.DagList().Select(2, 0)
+	f.layout.DagList().Search("aaa")
+	expect("a search that hides the DAG under the cursor", "http://a/dags/aaa")
+	f.layout.DagList().Search("")
 
 	f.store.SelectRun("r1")
 	show("tasks")
