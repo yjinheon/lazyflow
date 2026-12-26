@@ -137,12 +137,16 @@ func (v *TasksView) UpdateRun(data RunData) {
 	v.showActive()
 }
 
-// UpdateDefinitions redraws the DAG-level task definitions, which need no run.
+// UpdateDefinitions redraws the DAG-level task definitions, which need no run. An
+// empty list, as while another DAG loads, returns the cursor to the top.
 func (v *TasksView) UpdateDefinitions(dagId string, tasks []models.Task) {
 	v.hasRun = false
 	v.taskDefinitions = tasks
 	v.table.Clear()
 	v.setupTable()
+	if row, _ := v.table.GetSelection(); row > len(tasks) {
+		v.table.Select(1, 0)
+	}
 	if len(tasks) == 0 {
 		setEmptyHint(v.table, fmt.Sprintf("No DAG tasks loaded for %s", dagId))
 		v.showActive()

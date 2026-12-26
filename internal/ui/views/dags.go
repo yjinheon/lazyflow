@@ -2,6 +2,7 @@ package views
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -103,11 +104,8 @@ func (v *DagListView) SetOnSelected(handler func(dagId string)) {
 // Choose selects dagId as if the user had pressed Enter on its row. The cursor
 // follows when the row is visible under the current filter.
 func (v *DagListView) Choose(dagId string) {
-	for i, d := range v.dags {
-		if d.DagId == dagId {
-			v.Select(i+1, 0)
-			break
-		}
+	if row := v.rowOf(dagId); row > 0 {
+		v.Select(row, 0)
 	}
 	v.setActiveDag(dagId)
 	if v.onSelected != nil {
@@ -118,24 +116,45 @@ func (v *DagListView) Choose(dagId string) {
 // SetFilter changes the active filter and re-renders.
 func (v *DagListView) SetFilter(mode string) {
 	v.filterMode = mode
-	v.SetTitle(v.titleText())
-	v.applyFilter()
-	v.render()
+	v.narrow()
 }
 
 // Search filters the DAG list by a query string.
 func (v *DagListView) Search(query string) {
 	v.searchQuery = query
+	v.narrow()
+}
+
+// narrow lists what the user asked for. The cursor stays on its DAG, or goes to the
+// first one where that DAG is not listed.
+func (v *DagListView) narrow() {
+	want := v.Selected()
 	v.SetTitle(v.titleText())
 	v.applyFilter()
+	v.Select(max(v.rowOf(want), 1), 0) // scrolls to the row, even to the same one
 	v.render()
 }
 
-// Update stores new data and re-renders with current filter.
+// Update stores new data and re-renders with current filter. The cursor stays on its
+// DAG, or on its row where that DAG has left the list.
 func (v *DagListView) Update(dags []models.DAG) {
+	want := v.Selected()
 	v.allDags = dags
 	v.applyFilter()
+	before, _ := v.GetSelection()
+	row := v.rowOf(want)
+	if row == 0 {
+		row = max(min(before, len(v.dags)), 1)
+	}
+	if row != before { // Select also scrolls to the row, away from what is being read
+		v.Select(row, 0)
+	}
 	v.render()
+}
+
+// rowOf returns the row dagId is listed on, or 0.
+func (v *DagListView) rowOf(dagId string) int {
+	return 1 + slices.IndexFunc(v.dags, func(d models.DAG) bool { return d.DagId == dagId })
 }
 
 func (v *DagListView) applyFilter() {
