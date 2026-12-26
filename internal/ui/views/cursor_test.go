@@ -67,6 +67,27 @@ func TestDagListCursorSurvivesASearch(t *testing.T) {
 	}
 }
 
+// A typo in a search empties the list; correcting it must bring the cursor back.
+func TestDagListCursorSurvivesAnEmptyList(t *testing.T) {
+	v := NewDagListView()
+	draw := drawTable(t, v.Table)
+	v.Update(dagsNamed("etl", 60))
+	draw("opened")
+	for name, empty := range map[string]func(){
+		"a typo":           func() { v.Search("etx"); v.Search("etxx"); v.Search("et") },
+		"a poll in a typo": func() { v.Search("etx"); v.Update(dagsNamed("etl", 60)); v.Search("") },
+		"an empty poll":    func() { v.Update(nil); v.Update(dagsNamed("etl", 60)) },
+	} {
+		v.Select(50, 0)
+		draw("moved")
+		empty()
+		if got := v.Selected(); got != "etl49" {
+			t.Errorf("%s moved the cursor from etl49 to %q", name, got)
+		}
+		draw(name)
+	}
+}
+
 // Without moving the cursor off the first row, the wheel scrolls it out of sight.
 func TestDagListSearchShowsTheCursorAfterTheWheel(t *testing.T) {
 	v := NewDagListView()

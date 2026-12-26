@@ -19,6 +19,7 @@ type DagListView struct {
 	filterMode  string       // "all", "active", "paused", or latest-run state
 	searchQuery string
 	activeDagId string // committed via Enter; distinct from the cursor row
+	lastCursor  string // see cursorDag
 	onSelected  func(dagId string)
 }
 
@@ -125,10 +126,19 @@ func (v *DagListView) Search(query string) {
 	v.narrow()
 }
 
+// cursorDag returns the DAG to keep the cursor on: the one under it or, while the list
+// is empty, the last one that was.
+func (v *DagListView) cursorDag() string {
+	if dagId := v.Selected(); dagId != "" {
+		v.lastCursor = dagId
+	}
+	return v.lastCursor
+}
+
 // narrow lists what the user asked for. The cursor stays on its DAG, or goes to the
 // first one where that DAG is not listed.
 func (v *DagListView) narrow() {
-	want := v.Selected()
+	want := v.cursorDag()
 	v.SetTitle(v.titleText())
 	v.applyFilter()
 	v.Select(max(v.rowOf(want), 1), 0) // scrolls to the row, even to the same one
@@ -138,7 +148,7 @@ func (v *DagListView) narrow() {
 // Update stores new data and re-renders with current filter. The cursor stays on its
 // DAG, or on its row where that DAG has left the list.
 func (v *DagListView) Update(dags []models.DAG) {
-	want := v.Selected()
+	want := v.cursorDag()
 	v.allDags = dags
 	v.applyFilter()
 	before, _ := v.GetSelection()
