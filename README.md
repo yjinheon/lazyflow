@@ -38,7 +38,8 @@ Lazyflow is a terminal UI designed to simplify and accelerate interactions with 
 - **Copy** — `y` copies the log as filtered, the DAG's code, or the table on the
   Connections, Variables and Config tabs. `Y` copies the link to the task, run or DAG in
   Airflow's own UI. Both work over SSH. The terminal must allow OSC 52; inside tmux, set
-  `set -g allow-passthrough on`. At most the last 64 KB are copied.
+  `set -g allow-passthrough on`. At most the last 64 KB are copied. Config values are
+  copied in full, also where the screen cuts them off.
 - **Bell** when a run you opened or started ends, even while you look at another DAG.
 - **Logs of every try**, with the Python traceback. `[` and `]` switch tries.
 - **Lineage graph** toggle for the Lineage tab.

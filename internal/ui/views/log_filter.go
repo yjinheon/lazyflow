@@ -71,8 +71,8 @@ func lineLevel(line string) Level {
 	if logTracebackRe.MatchString(line) {
 		return LevelError
 	}
-	timestamp, source, level, rest := splitLogPrefix(line)
-	if timestamp == "" && source == "" && !strings.HasPrefix(rest, " - ") {
+	timestamp, _, level, rest := splitLogPrefix(line)
+	if timestamp == "" && !strings.HasPrefix(rest, " - ") {
 		return LevelAll // the "info = fetch()" of a traceback is not a record
 	}
 	if level == "" {

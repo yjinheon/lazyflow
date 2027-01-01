@@ -46,6 +46,22 @@ func TestFilterLogs(t *testing.T) {
 	}
 }
 
+// Lines of a message can look like the start of a record.
+func TestFilterLogsKeepsWholeMessages(t *testing.T) {
+	for _, line := range []string{
+		"[42000] Syntax error near x",
+		"[0] first row",
+		"[1 rows x 1 columns]",
+		`{"code": 7} info about the query`,
+		"  error = None",
+	} {
+		log := "[2027-01-01T00:00:00Z] {task} ERROR - query failed:\n" + line + "\nline 3\n"
+		if got := FilterLogs(log+"[2027-01-01, 00:00:01 UTC] {task} INFO - bye\n", LevelError); got != log {
+			t.Errorf("%q cuts the error to %q", line, got)
+		}
+	}
+}
+
 func TestLevelCycle(t *testing.T) {
 	var labels []string
 	level := LevelAll
