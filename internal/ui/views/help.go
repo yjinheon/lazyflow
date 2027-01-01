@@ -58,7 +58,9 @@ func (v *HelpView) render() {
 	row = v.addBinding(row, "u", "Runs that triggered the one under the cursor through an asset, and those it triggered")
 	row = v.addBinding(row, "Y", "Copy the address of the task, run or DAG in Airflow's own UI")
 	row = v.addBinding(row, "E", "DAG files Airflow could not load, with their tracebacks")
+	row = v.addBinding(row, "y", "Copy what the tab shows: the log at its level, code, connections, variables, config")
 	row = v.addBinding(row, "[ / ]", "Log of an older / newer try (Tasks, Logs)")
+	row = v.addBinding(row, "e", "Show only log lines from INFO, WARN or ERROR up, or all again (Tasks, Logs)")
 
 	row = v.addSection(row+1, "Modal Actions")
 	row = v.addBinding(row, "Esc", "Close without running")

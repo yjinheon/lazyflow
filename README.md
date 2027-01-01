@@ -33,9 +33,12 @@ Lazyflow is a terminal UI designed to simplify and accelerate interactions with 
   asset, and those it triggered in turn. `Enter` jumps to them.
 - **Import errors** — the header counts DAG files Airflow could not load; `E` shows
   their tracebacks.
-- **Copy the address** — `Y` copies the link to the task, run or DAG in Airflow's own
-  UI, over SSH too. The terminal must allow OSC 52; inside tmux, set
-  `set -g allow-passthrough on`.
+- **Log levels** — `e` narrows a log to INFO, WARN or ERROR and above. A traceback stays
+  with its error.
+- **Copy** — `y` copies the log as filtered, the DAG's code, or the table on the
+  Connections, Variables and Config tabs. `Y` copies the link to the task, run or DAG in
+  Airflow's own UI. Both work over SSH. The terminal must allow OSC 52; inside tmux, set
+  `set -g allow-passthrough on`. At most the last 64 KB are copied.
 - **Bell** when a run you opened or started ends, even while you look at another DAG.
 - **Logs of every try**, with the Python traceback. `[` and `]` switch tries.
 - **Lineage graph** toggle for the Lineage tab.
@@ -217,8 +220,10 @@ These act on the row or cell under the cursor, with focus in the tab.
 | w | Show why the task is not running (Tasks) |
 | u | Show the runs linked to this one by assets, before and after it; Enter jumps there (Runs, Tasks, Logs, Monitor failures) |
 | Y | Copy the address of the task, run or DAG in Airflow's own UI |
+| y | Copy what the tab shows: the log at its level (Tasks, Logs), code, connections, variables or config |
 | E | Show the DAG files Airflow could not load |
 | [ / ] | Log of an older / newer try (Tasks, Logs) |
+| e | Show only log lines from INFO, WARN or ERROR up, or all again (Tasks, Logs) |
 
 ### Backfill Actions (Backfills tab)
 

@@ -8,7 +8,10 @@ import (
 
 type VariablesView struct {
 	*tview.Table
+	vars []models.Variable
 }
+
+var variableHeaders = []string{"Key", "Value", "Description"}
 
 func NewVariablesView() *VariablesView {
 	v := &VariablesView{
@@ -23,7 +26,7 @@ func NewVariablesView() *VariablesView {
 }
 
 func (v *VariablesView) renderHeaders() {
-	for i, h := range []string{"Key", "Value", "Description"} {
+	for i, h := range variableHeaders {
 		cell := tview.NewTableCell(h).
 			SetTextColor(theme.ActiveTheme().TableHeaderText).
 			SetSelectable(false)
@@ -32,6 +35,7 @@ func (v *VariablesView) renderHeaders() {
 }
 
 func (v *VariablesView) Update(vars []models.Variable) {
+	v.vars = vars
 	v.Clear()
 	v.renderHeaders()
 	if len(vars) == 0 {
@@ -47,6 +51,15 @@ func (v *VariablesView) Update(vars []models.Variable) {
 		v.SetCell(row, 1, tview.NewTableCell(vr.Value).SetTextColor(theme.ActiveTheme().PrimaryText).SetExpansion(2))
 		v.SetCell(row, 2, tview.NewTableCell(vr.Description).SetTextColor(theme.ActiveTheme().MutedText))
 	}
+}
+
+// CopyText returns the whole table.
+func (v *VariablesView) CopyText() string {
+	var rows [][]string
+	for _, vr := range v.vars {
+		rows = append(rows, []string{vr.Key, vr.Value, vr.Description})
+	}
+	return tsv(variableHeaders, rows)
 }
 
 func (v *VariablesView) Root() *tview.Table {

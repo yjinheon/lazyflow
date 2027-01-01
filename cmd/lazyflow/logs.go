@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/yjinheon/lazyflow/internal/api"
@@ -33,6 +34,10 @@ type logPane struct {
 	pinned int                 // an older try the user picked; 0 follows the latest
 	tries  []models.TaskInstance
 	seq    int // drops results that arrive after the user moved on
+
+	text  string      // the log as read; empty while there is none
+	level views.Level // the lines to show; it stays when another log is opened
+	shown string      // the markup on screen; empty for a message
 }
 
 // latest returns the freshest copy of ti. It is safe on any goroutine.
@@ -49,6 +54,7 @@ func (p *logPane) latest(ti models.TaskInstance) models.TaskInstance {
 func (p *logPane) Close(message string) {
 	p.open = false
 	p.seq++
+	p.text = ""
 	p.poller.StopSub(logPoll)
 	p.title("")
 	p.message(message)
@@ -92,6 +98,7 @@ func (p *logPane) Rerun(dagId, runId string) {
 
 func (p *logPane) show() {
 	p.seq++
+	p.text = ""
 	seq, opened, pinned := p.seq, p.ti, p.pinned
 	ti := p.latest(opened)
 	p.message("Loading logs...")
@@ -117,7 +124,6 @@ func (p *logPane) show() {
 
 	p.renderTitle()
 
-	shown := ""
 	fetch := func(ctx context.Context) {
 		ti := p.latest(opened)
 		try := pinned
@@ -134,8 +140,6 @@ func (p *logPane) show() {
 		if err != nil {
 			log.Printf("[ERROR] GetTaskLogs: %v", err)
 		}
-		// Highlight off the tview goroutine; it is CPU-bound.
-		markup := views.HighlightLogs(taskLog.Text)
 		p.post(func() {
 			if p.seq != seq {
 				return
@@ -143,15 +147,15 @@ func (p *logPane) show() {
 			p.renderTitle()
 			switch {
 			case err != nil:
+				p.text, p.shown = "", ""
 				p.layout.Logs().SetError(err.Error())
 				p.layout.Execution().SetLogError(err.Error())
-				shown = ""
 			case taskLog.Text == "":
+				p.text = ""
 				p.message("The log is empty.")
-			case markup != shown: // an unchanged log must not scroll the reader away
-				shown = markup
-				p.layout.Logs().SetHighlighted(markup)
-				p.layout.Execution().SetHighlightedLogs(markup)
+			case taskLog.Text != p.text:
+				p.text = taskLog.Text
+				p.render()
 			}
 			if pinned == 0 && !unfinished(ti.State) {
 				p.poller.StopSub(logPoll) // this read came after the end
@@ -166,6 +170,48 @@ func (p *logPane) show() {
 	}
 }
 
+// render shows the lines of the log at the chosen level. It prepares them off the UI
+// goroutine, as highlighting is CPU-bound.
+func (p *logPane) render() {
+	seq, text, level := p.seq, p.text, p.level
+	go func() {
+		lines := views.FilterLogs(text, level)
+		markup := views.HighlightLogs(lines)
+		p.post(func() {
+			if p.seq != seq || p.text != text || p.level != level {
+				return
+			}
+			if strings.TrimSpace(lines) == "" {
+				p.message("This log has no " + level.Label() + " lines. Press e for another level.")
+				return
+			}
+			if markup == p.shown {
+				return // it must not scroll the reader away
+			}
+			p.shown = markup
+			p.layout.Logs().SetHighlighted(markup)
+			p.layout.Execution().SetHighlightedLogs(markup)
+		})
+	}()
+}
+
+// NextLevel narrows the log to more severe lines, and after errors shows all again.
+func (p *logPane) NextLevel() {
+	if !p.open {
+		return
+	}
+	p.level = p.level.Next()
+	p.renderTitle()
+	if p.text != "" {
+		p.render()
+	}
+}
+
+// CopyText returns the lines of the log at the chosen level.
+func (p *logPane) CopyText() string {
+	return views.FilterLogs(p.text, p.level)
+}
+
 func unfinished(state string) bool {
 	switch state {
 	case "success", "failed", "upstream_failed", "skipped", "removed":
@@ -175,6 +221,7 @@ func unfinished(state string) bool {
 }
 
 func (p *logPane) message(text string) {
+	p.shown = ""
 	p.layout.Logs().SetMessage(text)
 	p.layout.Execution().SetLogMessage(text)
 }
@@ -201,6 +248,9 @@ func (p *logPane) renderTitle() {
 			}
 		}
 		text += " - [ older, ] newer"
+	}
+	if label := p.level.Label(); label != "" {
+		text = label + " - " + text
 	}
 	p.title(text)
 }

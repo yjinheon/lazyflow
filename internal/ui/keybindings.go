@@ -58,8 +58,10 @@ type KeyBindings struct {
 	onWhy             func()
 	onAssets          func()
 	onCopyURL         func()
+	onCopyText        func()
 	onImportErrors    func()
 	onLogTry          func(delta int)
+	onLogLevel        func()
 	onCalendar        func()
 	onCalendarTurn    func(delta int)
 	onCalendarRefresh func()
@@ -84,8 +86,10 @@ func (kb *KeyBindings) SetOnRerun(fn func())              { kb.onRerun = fn }
 func (kb *KeyBindings) SetOnWhy(fn func())                { kb.onWhy = fn }
 func (kb *KeyBindings) SetOnAssets(fn func())             { kb.onAssets = fn }
 func (kb *KeyBindings) SetOnCopyURL(fn func())            { kb.onCopyURL = fn }
+func (kb *KeyBindings) SetOnCopyText(fn func())           { kb.onCopyText = fn }
 func (kb *KeyBindings) SetOnImportErrors(fn func())       { kb.onImportErrors = fn }
 func (kb *KeyBindings) SetOnLogTry(fn func(int))          { kb.onLogTry = fn }
+func (kb *KeyBindings) SetOnLogLevel(fn func())           { kb.onLogLevel = fn }
 func (kb *KeyBindings) SetOnCalendar(fn func())           { kb.onCalendar = fn }
 func (kb *KeyBindings) SetOnCalendarTurn(fn func(int))    { kb.onCalendarTurn = fn }
 func (kb *KeyBindings) SetOnCalendarRefresh(fn func())    { kb.onCalendarRefresh = fn }
@@ -375,6 +379,22 @@ func (kb *KeyBindings) handle(event *tcell.EventKey) *tcell.EventKey {
 	case 'Y':
 		if kb.onCopyURL != nil {
 			kb.onCopyURL()
+		}
+		return nil
+	case 'y':
+		if kb.onCopyText != nil {
+			kb.onCopyText()
+		}
+		return nil
+
+	// Log level, where a log is on screen
+	case 'e':
+		tab := kb.store.ActiveTab()
+		if tab != "logs" && (tab != "tasks" || kb.layout.Tasks().IsGridMode()) {
+			return event
+		}
+		if kb.onLogLevel != nil {
+			kb.onLogLevel()
 		}
 		return nil
 

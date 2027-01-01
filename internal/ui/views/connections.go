@@ -10,7 +10,10 @@ import (
 
 type ConnectionsView struct {
 	*tview.Table
+	conns []models.Connection
 }
+
+var connectionHeaders = []string{"Conn ID", "Type", "Host", "Port", "Schema", "Login"}
 
 func NewConnectionsView() *ConnectionsView {
 	v := &ConnectionsView{
@@ -25,7 +28,7 @@ func NewConnectionsView() *ConnectionsView {
 }
 
 func (v *ConnectionsView) renderHeaders() {
-	for i, h := range []string{"Conn ID", "Type", "Host", "Port", "Schema", "Login"} {
+	for i, h := range connectionHeaders {
 		cell := tview.NewTableCell(h).
 			SetTextColor(theme.ActiveTheme().TableHeaderText).
 			SetSelectable(false)
@@ -34,6 +37,7 @@ func (v *ConnectionsView) renderHeaders() {
 }
 
 func (v *ConnectionsView) Update(conns []models.Connection) {
+	v.conns = conns
 	v.Clear()
 	v.renderHeaders()
 	if len(conns) == 0 {
@@ -52,6 +56,15 @@ func (v *ConnectionsView) Update(conns []models.Connection) {
 		v.SetCell(row, 4, tview.NewTableCell(c.Schema).SetTextColor(theme.ActiveTheme().PrimaryText))
 		v.SetCell(row, 5, tview.NewTableCell(c.Login).SetTextColor(theme.ActiveTheme().PrimaryText))
 	}
+}
+
+// CopyText returns the whole table. Like the screen, it has no passwords.
+func (v *ConnectionsView) CopyText() string {
+	var rows [][]string
+	for _, c := range v.conns {
+		rows = append(rows, []string{c.ConnId, c.ConnType, c.Host, fmt.Sprint(c.Port), c.Schema, c.Login})
+	}
+	return tsv(connectionHeaders, rows)
 }
 
 func (v *ConnectionsView) Root() *tview.Table {

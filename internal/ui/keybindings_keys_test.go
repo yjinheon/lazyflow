@@ -451,3 +451,31 @@ func TestYCopiesTheAddress(t *testing.T) {
 		t.Errorf("%d calls, want 2", calls)
 	}
 }
+
+// 'e' belongs to the log panels; 'y' works on every tab and says so where it cannot.
+func TestLogLevelAndCopyKeys(t *testing.T) {
+	kb, l, s := newKB(t)
+	levels, copies := 0, 0
+	kb.SetOnLogLevel(func() { levels++ })
+	kb.SetOnCopyText(func() { copies++ })
+	for _, c := range []struct {
+		tab    string
+		grid   bool
+		levels int
+	}{{"logs", false, 1}, {"tasks", false, 1}, {"tasks", true, 0}, {"code", false, 0}, {"runs", false, 0}} {
+		levels, copies = 0, 0
+		s.SetActiveTab(c.tab)
+		l.Tasks().SetGridMode(c.grid)
+		if passed := kb.handle(key(tcell.KeyRune, 'e', tcell.ModNone)) != nil; levels != c.levels || passed != (c.levels == 0) {
+			t.Errorf("e on %+v: %d level changes, passed on: %v", c, levels, passed)
+		}
+		if kb.handle(key(tcell.KeyRune, 'y', tcell.ModNone)) != nil || copies != 1 {
+			t.Errorf("y on %+v: %d copies", c, copies)
+		}
+	}
+	l.ShowSearch()
+	levels, copies = 0, 0
+	if kb.handle(key(tcell.KeyRune, 'y', tcell.ModNone)) == nil || kb.handle(key(tcell.KeyRune, 'e', tcell.ModNone)) == nil || levels+copies != 0 {
+		t.Error("y or e cannot be typed in the search")
+	}
+}
