@@ -92,6 +92,10 @@ Config is loaded in this precedence order (later sources win):
    `AIRFLOW_BASE_URL`, `AIRFLOW_USERNAME`, `AIRFLOW_PASSWORD`,
    `AIRFLOW_TOKEN` (setting a token forces auth type to `token`)
 
+A later file only changes the settings it contains. If it sets another `base_url`, it
+must bring its own `auth`: credentials are not carried over to a different server. An
+entry under `servers` always comes whole from the last file that has it.
+
 Example `configs/default.yaml`:
 
 ```yaml

@@ -96,26 +96,32 @@ func DefaultConfig() Config {
 	}
 }
 
-// LoadConfig loads configuration from file, then overlays environment variables. With
-// the name of a server, that one is used exactly as written in the file: variables
-// left over from another server must not redirect it.
+// LoadConfig applies the config files in order, each over the one before, then the
+// environment variables. With the name of a server, that one is used exactly as written
+// in the last file that has it: variables left over from another server must not
+// redirect it.
 func LoadConfig(server string) (Config, error) {
 	cfg := DefaultConfig()
 
-	// Try config file paths in order
-	paths := configPaths()
-	for _, p := range paths {
+	for _, p := range configPaths() {
 		data, err := os.ReadFile(p)
 		if err != nil {
 			continue
 		}
+		before := cfg.Airflow.BaseURL
 		if err := yaml.Unmarshal(data, &cfg); err != nil {
 			return cfg, fmt.Errorf("parse config %s: %w", p, err)
+		}
+		if cfg.Airflow.BaseURL != before {
+			// Another server: read the file again without the credentials of the last one.
+			cfg.Airflow.Auth = DefaultConfig().Airflow.Auth
+			if err := yaml.Unmarshal(data, &cfg); err != nil {
+				return cfg, fmt.Errorf("parse config %s: %w", p, err)
+			}
 		}
 		if err := checkServers(data); err != nil {
 			return cfg, fmt.Errorf("parse config %s: servers: %w", p, err)
 		}
-		break
 	}
 
 	if server != "" {
