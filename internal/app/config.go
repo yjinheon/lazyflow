@@ -103,21 +103,38 @@ func DefaultConfig() Config {
 func LoadConfig(server string) (Config, error) {
 	cfg := DefaultConfig()
 
+	chosenBy := "" // the file that set the base_url
 	for _, p := range configPaths() {
 		data, err := os.ReadFile(p)
 		if err != nil {
 			continue
 		}
-		before := cfg.Airflow.BaseURL
+		var file struct {
+			Airflow struct {
+				BaseURL string      `yaml:"base_url"`
+				Auth    *AuthConfig `yaml:"auth"`
+			} `yaml:"airflow"`
+		}
+		if err := yaml.Unmarshal(data, &file); err != nil {
+			return cfg, fmt.Errorf("parse config %s: %w", p, err)
+		}
+		// Credentials are only for the server they were written for.
+		baseURL, hasAuth := file.Airflow.BaseURL, file.Airflow.Auth != nil
+		if hasAuth && baseURL == "" && chosenBy != "" {
+			return cfg, fmt.Errorf("config %s: set airflow.base_url next to airflow.auth, or its credentials would go to the server in %s", p, chosenBy)
+		}
+		if hasAuth || (baseURL != "" && baseURL != cfg.Airflow.BaseURL) {
+			cfg.Airflow.Auth = DefaultConfig().Airflow.Auth
+		}
+		if baseURL != "" {
+			chosenBy = p
+		}
+		servers := cfg.Servers
 		if err := yaml.Unmarshal(data, &cfg); err != nil {
 			return cfg, fmt.Errorf("parse config %s: %w", p, err)
 		}
-		if cfg.Airflow.BaseURL != before {
-			// Another server: read the file again without the credentials of the last one.
-			cfg.Airflow.Auth = DefaultConfig().Airflow.Auth
-			if err := yaml.Unmarshal(data, &cfg); err != nil {
-				return cfg, fmt.Errorf("parse config %s: %w", p, err)
-			}
+		if cfg.Servers == nil { // an empty servers key
+			cfg.Servers = servers
 		}
 		if err := checkServers(data); err != nil {
 			return cfg, fmt.Errorf("parse config %s: servers: %w", p, err)

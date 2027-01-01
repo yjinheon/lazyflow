@@ -91,21 +91,50 @@ ui: {refresh_intervals: {tasks: 9s}}
 
 // Credentials belong to the server they were written for.
 func TestLoadConfigKeepsCredentialsFromAnotherServer(t *testing.T) {
-	project := "airflow: {base_url: http://project, auth: {type: token, username: u, password: p, token: secret}}"
-	for user, want := range map[string]AuthConfig{
-		"airflow: {base_url: http://user}":                       {Type: "basic"},
-		"airflow: {base_url: http://user, auth: {username: me}}": {Type: "basic", Username: "me"},
-		"airflow: {base_url: http://project}":                    {Type: "token", Username: "u", Password: "p", Token: "secret"},
-		"airflow: {auth: {token: mine}}":                         {Type: "token", Username: "u", Password: "p", Token: "mine"},
-		"ui: {bell: false}":                                      {Type: "token", Username: "u", Password: "p", Token: "secret"},
+	const (
+		token  = "airflow: {base_url: http://project, auth: {type: token, username: u, password: p, token: secret}}"
+		server = "airflow: {base_url: http://project}"
+	)
+	projectAuth := AuthConfig{Type: "token", Username: "u", Password: "p", Token: "secret"}
+	for _, c := range []struct {
+		project, user string
+		want          AuthConfig
+		refused       bool
+	}{
+		{project: token, user: "airflow: {base_url: http://user}", want: AuthConfig{Type: "basic"}},
+		{project: token, user: "airflow: {base_url: http://user, auth: {username: me}}", want: AuthConfig{Type: "basic", Username: "me"}},
+		{project: token, user: "airflow: {base_url: http://project}", want: projectAuth},
+		{project: token, user: "ui: {bell: false}", want: projectAuth},
+		// The client prefers a token, so the user's name must not be joined by one.
+		{project: token, user: "airflow: {base_url: http://project, auth: {username: me, password: pw}}", want: AuthConfig{Type: "basic", Username: "me", Password: "pw"}},
+		// Whose server is this password for?
+		{project: server, user: "airflow: {auth: {username: me, password: pw}}", refused: true},
+		{project: token, user: "airflow: {auth: {token: mine}}", refused: true},
+		{project: "ui: {bell: false}", user: "airflow: {auth: {username: me}}", want: AuthConfig{Type: "basic", Username: "me"}},
 	} {
 		clearAirflowEnv(t)
-		writeConfig(t, project)
-		writeUserConfig(t, user)
+		writeConfig(t, c.project)
+		writeUserConfig(t, c.user)
 		cfg, err := LoadConfig("")
-		if err != nil || cfg.Airflow.Auth != want {
-			t.Errorf("%s: auth %+v (%v), want %+v", user, cfg.Airflow.Auth, err, want)
+		if c.refused {
+			if err == nil || !strings.Contains(err.Error(), "base_url") {
+				t.Errorf("%s over %s: auth %+v, error %v", c.user, c.project, cfg.Airflow.Auth, err)
+			}
+			continue
 		}
+		if err != nil || cfg.Airflow.Auth != c.want {
+			t.Errorf("%s over %s: auth %+v (%v), want %+v", c.user, c.project, cfg.Airflow.Auth, err, c.want)
+		}
+	}
+}
+
+// A servers key with all its entries commented out contains nothing to change.
+func TestLoadConfigEmptyServersKeepsTheProjectOnes(t *testing.T) {
+	clearAirflowEnv(t)
+	writeConfig(t, twoServers)
+	writeUserConfig(t, "servers:\n  # prod: {base_url: http://mine}\n")
+	if cfg, err := LoadConfig("prod"); err != nil || cfg.Airflow.BaseURL != "http://prod" {
+		t.Errorf("%+v %v", cfg.Airflow, err)
 	}
 }
 
