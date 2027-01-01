@@ -20,6 +20,124 @@ func writeConfig(t *testing.T, text string) {
 	}
 }
 
+// writeUserConfig adds a user config to the directory of writeConfig.
+func writeUserConfig(t *testing.T, text string) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("HOME"), ".config", "lazyflow")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func clearAirflowEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"AIRFLOW_BASE_URL", "AIRFLOW_USERNAME", "AIRFLOW_PASSWORD", "AIRFLOW_TOKEN"} {
+		t.Setenv(name, "")
+	}
+}
+
+func TestLoadConfigUserOverridesProject(t *testing.T) {
+	clearAirflowEnv(t)
+	writeConfig(t, `
+airflow: {base_url: http://project, timeout: 15s, auth: {username: project, password: projectpw}}
+servers:
+  prod: {base_url: http://prod, timeout: 9s, auth: {username: viewer, password: prodpw}}
+  test: {base_url: http://test}
+ui: {rollup_window: 24h, bell: false}
+`)
+	writeUserConfig(t, `
+airflow: {base_url: http://user, auth: {username: me, password: mypw}}
+servers:
+  prod: {base_url: http://prod2, auth: {username: admin}}
+ui: {refresh_intervals: {tasks: 9s}}
+`)
+
+	cfg, err := LoadConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := cfg.Airflow; a.BaseURL != "http://user" || a.Auth.Username != "me" || a.Auth.Password != "mypw" {
+		t.Errorf("the user config does not win: %+v", a)
+	}
+	if cfg.Airflow.Timeout != "15s" || cfg.UI.RollupWindow != "24h" || cfg.UI.Bell {
+		t.Errorf("project settings the user config leaves out are lost: %+v %+v", cfg.Airflow, cfg.UI)
+	}
+	if r := cfg.UI.RefreshIntervals; r.Tasks != "9s" || r.DAGs != "5s" {
+		t.Errorf("refresh intervals: %+v", r)
+	}
+
+	if cfg, err = LoadConfig("prod"); err != nil {
+		t.Fatal(err)
+	}
+	if a := cfg.Airflow; a.BaseURL != "http://prod2" || a.Auth != (AuthConfig{Username: "admin"}) {
+		t.Errorf("a server in both files is mixed: %+v", a)
+	}
+	if cfg, err = LoadConfig("test"); err != nil || cfg.Airflow.BaseURL != "http://test" {
+		t.Errorf("a server of the project file only: %+v %v", cfg.Airflow, err)
+	}
+
+	t.Setenv("AIRFLOW_BASE_URL", "http://env")
+	if cfg, err = LoadConfig(""); err != nil || cfg.Airflow.BaseURL != "http://env" {
+		t.Errorf("the environment does not win: %+v %v", cfg.Airflow, err)
+	}
+	writeUserConfig(t, "airflow: [")
+	if _, err = LoadConfig(""); err == nil || !strings.Contains(err.Error(), "config.yaml") {
+		t.Errorf("a broken user config: %v", err)
+	}
+}
+
+// Credentials belong to the server they were written for.
+func TestLoadConfigKeepsCredentialsFromAnotherServer(t *testing.T) {
+	const (
+		token  = "airflow: {base_url: http://project, auth: {type: token, username: u, password: p, token: secret}}"
+		server = "airflow: {base_url: http://project}"
+	)
+	projectAuth := AuthConfig{Type: "token", Username: "u", Password: "p", Token: "secret"}
+	for _, c := range []struct {
+		project, user string
+		want          AuthConfig
+		refused       bool
+	}{
+		{project: token, user: "airflow: {base_url: http://user}", want: AuthConfig{Type: "basic"}},
+		{project: token, user: "airflow: {base_url: http://user, auth: {username: me}}", want: AuthConfig{Type: "basic", Username: "me"}},
+		{project: token, user: "airflow: {base_url: http://project}", want: projectAuth},
+		{project: token, user: "ui: {bell: false}", want: projectAuth},
+		// The client prefers a token, so the user's name must not be joined by one.
+		{project: token, user: "airflow: {base_url: http://project, auth: {username: me, password: pw}}", want: AuthConfig{Type: "basic", Username: "me", Password: "pw"}},
+		// Whose server is this password for?
+		{project: server, user: "airflow: {auth: {username: me, password: pw}}", refused: true},
+		{project: token, user: "airflow: {auth: {token: mine}}", refused: true},
+		{project: "ui: {bell: false}", user: "airflow: {auth: {username: me}}", want: AuthConfig{Type: "basic", Username: "me"}},
+	} {
+		clearAirflowEnv(t)
+		writeConfig(t, c.project)
+		writeUserConfig(t, c.user)
+		cfg, err := LoadConfig("")
+		if c.refused {
+			if err == nil || !strings.Contains(err.Error(), "base_url") {
+				t.Errorf("%s over %s: auth %+v, error %v", c.user, c.project, cfg.Airflow.Auth, err)
+			}
+			continue
+		}
+		if err != nil || cfg.Airflow.Auth != c.want {
+			t.Errorf("%s over %s: auth %+v (%v), want %+v", c.user, c.project, cfg.Airflow.Auth, err, c.want)
+		}
+	}
+}
+
+// A servers key with all its entries commented out contains nothing to change.
+func TestLoadConfigEmptyServersKeepsTheProjectOnes(t *testing.T) {
+	clearAirflowEnv(t)
+	writeConfig(t, twoServers)
+	writeUserConfig(t, "servers:\n  # prod: {base_url: http://mine}\n")
+	if cfg, err := LoadConfig("prod"); err != nil || cfg.Airflow.BaseURL != "http://prod" {
+		t.Errorf("%+v %v", cfg.Airflow, err)
+	}
+}
+
 const twoServers = `
 airflow:
   base_url: http://dev
