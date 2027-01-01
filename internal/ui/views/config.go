@@ -10,7 +10,10 @@ import (
 
 type ConfigView struct {
 	*tview.Table
+	config *models.AirflowConfigResponse
 }
+
+var configHeaders = []string{"Section", "Key", "Value"}
 
 func NewConfigView() *ConfigView {
 	v := &ConfigView{
@@ -25,7 +28,7 @@ func NewConfigView() *ConfigView {
 }
 
 func (v *ConfigView) renderHeaders() {
-	for i, h := range []string{"Section", "Key", "Value"} {
+	for i, h := range configHeaders {
 		cell := tview.NewTableCell(h).
 			SetTextColor(theme.ActiveTheme().TableHeaderText).
 			SetSelectable(false)
@@ -34,6 +37,7 @@ func (v *ConfigView) renderHeaders() {
 }
 
 func (v *ConfigView) Update(cfg *models.AirflowConfigResponse) {
+	v.config = cfg
 	v.Clear()
 	v.renderHeaders()
 	v.SetSelectable(false, false)
@@ -55,6 +59,20 @@ func (v *ConfigView) Update(cfg *models.AirflowConfigResponse) {
 	if row > 1 {
 		showRows(v.Table)
 	}
+}
+
+// CopyText returns the whole table, with the values the screen cuts off.
+func (v *ConfigView) CopyText() string {
+	if v.config == nil {
+		return ""
+	}
+	var rows [][]string
+	for _, section := range v.config.Sections {
+		for _, opt := range section.Options {
+			rows = append(rows, []string{section.Section, opt.Key, fmt.Sprint(opt.Value)})
+		}
+	}
+	return tsv(configHeaders, rows)
 }
 
 func (v *ConfigView) Root() *tview.Table {

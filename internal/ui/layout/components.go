@@ -449,9 +449,11 @@ func buildHints(tab string, hasDAG bool) (string, int) {
 	case "runs":
 		keys = append(keys, [2]string{"x", "rerun"}, [2]string{"u", "assets"}, [2]string{"T", "gantt"})
 	case "logs":
-		keys = append(keys, [2]string{"x", "rerun"}, [2]string{"[", "older try"}, [2]string{"]", "newer"})
+		keys = append(keys, [2]string{"x", "rerun"}, [2]string{"[", "older try"}, [2]string{"]", "newer"}, [2]string{"e", "level"}, [2]string{"y", "copy"})
 	case "tasks":
 		keys = append(keys, [2]string{"x", "rerun"}, [2]string{"w", "why"}, [2]string{"g", "grid"})
+	case "code":
+		keys = append(keys, [2]string{"y", "copy"})
 	case "lineage":
 		keys = append(keys, [2]string{"g", "graph"})
 	}

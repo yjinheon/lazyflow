@@ -11,7 +11,7 @@ import (
 
 // Airflow log lines are regular: "[ts] {file.py:12} INFO - message".
 var (
-	logTimestampRe = regexp.MustCompile(`^\[\d[^\]]*\]`)
+	logTimestampRe = regexp.MustCompile(`^\[\d{4}-\d{2}-\d{2}[^\]]*\]`)
 	logSourceRe    = regexp.MustCompile(`^\s*\{[^}]*\}`)
 	logLevelRe     = regexp.MustCompile(`(?i)^\s*(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL)\b`)
 	logTracebackRe = regexp.MustCompile(`^(Traceback \(most recent call last\)|\s+File ")`)
@@ -49,24 +49,21 @@ func writeLogLine(b *strings.Builder, line, muted, source, body string) {
 		return
 	}
 
-	rest := line
-	if m := logTimestampRe.FindString(rest); m != "" {
+	timestamp, logger, level, rest := splitLogPrefix(line)
+	if timestamp != "" {
 		b.WriteString(muted)
-		b.WriteString(tview.Escape(m))
-		rest = rest[len(m):]
+		b.WriteString(tview.Escape(timestamp))
 	}
-	if m := logSourceRe.FindString(rest); m != "" {
+	if logger != "" {
 		b.WriteString(source)
-		b.WriteString(tview.Escape(m))
-		rest = rest[len(m):]
+		b.WriteString(tview.Escape(logger))
 	}
 
 	msg := body
-	if m := logLevelRe.FindString(rest); m != "" {
-		label, carry := levelStyle(strings.ToUpper(strings.TrimSpace(m)))
+	if level != "" {
+		label, carry := levelStyle(strings.ToUpper(strings.TrimSpace(level)))
 		b.WriteString(label)
-		b.WriteString(tview.Escape(m))
-		rest = rest[len(m):]
+		b.WriteString(tview.Escape(level))
 		if carry != "" {
 			msg = carry
 		}

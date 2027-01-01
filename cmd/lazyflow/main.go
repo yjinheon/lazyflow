@@ -696,7 +696,7 @@ func main() {
 			// Highlight here, not in the posted closure: it is CPU-bound and
 			// would block the tview goroutine.
 			markup := views.HighlightPython(code)
-			dispatcher.Post(func() { mainLayout.Code().SetHighlighted(markup) })
+			dispatcher.Post(func() { mainLayout.Code().SetHighlighted(code, markup) })
 		}()
 	})
 
@@ -1035,6 +1035,8 @@ func main() {
 	kb.SetOnWhy(actions.Why)
 	kb.SetOnAssets(actions.Assets)
 	kb.SetOnCopyURL(actions.CopyURL)
+	kb.SetOnCopyText(actions.CopyText)
+	kb.SetOnLogLevel(logs.NextLevel)
 	kb.SetOnImportErrors(func() {
 		mainLayout.ShowLongText(" Import errors ", views.DescribeImportErrors(importErrors))
 	})
